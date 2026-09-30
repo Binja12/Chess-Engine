@@ -98,6 +98,7 @@ Done when: Cute Chess GUI can load the binary and play a full game; `uci`, `isre
 - stdin/stdout loop and command parsing
 - Search on a worker thread with a stop flag
 - `info` lines (depth, score, nodes, pv)
+- Engine trait for the other UCI commands: `name()` (id name), `options()` / `set_option()` (setoption), `new_game()` (ucinewgame); the binary runs the engine named on its command line (`uci random`) — *added 2026-09-30, no Jira subtask yet*
 - Manual GUI test documented in README
 
 **CE-11 Lichess bot online** (1)

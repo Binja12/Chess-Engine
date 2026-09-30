@@ -35,11 +35,11 @@ chess-engine/
 ├── Cargo.toml                 workspace
 ├── crates/
 │   ├── board/                 own bitboards: Position, Move, attack tables (magic bitboards), legal move gen, make/unmake, FEN, Zobrist hash, perft, game-over rules (mate, stalemate, 50-move, threefold, insufficient material)
-│   ├── engine-api/            trait Engine { set_limits(limits), get_moves(pos, n, limits), get_eval(pos) }: the caller holds the position; stopping a running search is decided in CE-10
+│   ├── engine-api/            trait Engine { name, options / set_option, new_game, set_limits(limits), get_moves(pos, n, limits) and get_moves_with_info (reports what the search found, for UCI info lines), get_eval(pos) }: the caller holds the position; stopping a running search is decided in CE-10
 │   ├── engine-random/         random legal moves: the first engine, proves the pipeline (UCI, Lichess), plays the self-play test
 │   ├── engine-ab/             Engine A: alpha-beta search + hand-written evaluation + A* mate finder
 │   ├── engine-nn/             Engine B: neural-net evaluation (Rust inference), reuses engine-ab search
-│   ├── uci/                   binary: wraps any Engine in the UCI protocol (stdin/stdout)
+│   ├── uci/                   library + binary: run(input, output, engine) speaks UCI for any Engine, holding the game's position; the binary runs the engine named on its command line (`uci random`) on stdin/stdout
 │   ├── arena/                 top level: CLI (play, analyze, bestmoves N, tournament, elo), game runner
 │   └── selfplay/              parallel self-play game generator, writes training data
 ├── training/                  Python + PyTorch: train value net from self-play data, export weights
