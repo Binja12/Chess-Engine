@@ -6,7 +6,10 @@
 //! `TIMEOUT` instead of hanging.
 //! - a whole session: `uci` → `uciok`, `isready` → `readyok`, `position` and `go` → a legal
 //!   `bestmove`, `quit` → the process ends successfully;
-//! - the process also ends when its input is closed without `quit` (the GUI went away).
+//! - the process also ends when its input is closed without `quit` (the GUI went away);
+//! - the engine is the one named on the command line, in any case (`uci random`), and the random
+//!   engine without a name; an unknown name or more than one argument ends the process at once
+//!   with exit code 2 and a message on stderr, leaving stdout (the protocol's channel) empty.
 //!
 //! Run only these tests with `cargo test -p uci --test uci_binary_tests`.
 
@@ -34,9 +37,10 @@ struct EngineProcess {
 }
 
 impl EngineProcess {
-    /// Starts the binary with piped input and output.
-    fn start() -> EngineProcess {
+    /// Starts the binary with these command line arguments, and piped input and output.
+    fn start(args: &[&str]) -> EngineProcess {
         let mut child = Command::new(env!("CARGO_BIN_EXE_uci"))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -127,14 +131,15 @@ impl Drop for EngineProcess {
     }
 }
 
-// 1. a whole session, one command at a time, the way a GUI talks to the engine
+// 1. a whole session, one command at a time, the way a GUI talks to the engine; without a name on
+//    the command line, the engine is the random one
 #[test]
 fn a_gui_session_one_command_at_a_time() {
-    let mut engine = EngineProcess::start();
+    let mut engine = EngineProcess::start(&[]);
     engine.send("uci");
     let hello = engine.read_until("uciok");
     assert!(
-        hello.iter().any(|line| line.starts_with("id name ")),
+        hello.contains(&format!("id name {} (Random)", uci::NAME)),
         "{hello:?}"
     );
     assert!(hello.contains(&"id author Binja".to_string()), "{hello:?}");
@@ -167,9 +172,53 @@ fn a_gui_session_one_command_at_a_time() {
 // 2. the process ends when its input is closed without `quit`
 #[test]
 fn closing_the_input_ends_the_process() {
-    let mut engine = EngineProcess::start();
+    let mut engine = EngineProcess::start(&[]);
     engine.send("isready");
     engine.read_until("readyok");
     engine.close_input();
     assert!(engine.wait().success());
+}
+
+// 3. the engine is the one named on the command line, in any case
+#[test]
+fn the_engine_is_named_on_the_command_line() {
+    for name in ["random", "Random", "RANDOM"] {
+        let mut engine = EngineProcess::start(&[name]);
+        engine.send("uci");
+        let hello = engine.read_until("uciok");
+        assert!(
+            hello.contains(&format!("id name {} (Random)", uci::NAME)),
+            "{name}: {hello:?}"
+        );
+        engine.send("go");
+        engine.read_until("bestmove ");
+        engine.send("quit");
+        assert!(engine.wait().success(), "{name}");
+    }
+}
+
+// 4. an unknown engine, or more than one argument, ends the process at once with exit code 2 and
+//    a message on stderr that names the engines there are; stdout, the protocol's channel, stays
+//    empty
+#[test]
+fn a_wrong_command_line_fails_with_a_message() {
+    let cases: [&[&str]; 2] = [&["nosuch"], &["random", "extra"]];
+    for args in cases {
+        let result = Command::new(env!("CARGO_BIN_EXE_uci"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the uci binary starts");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            result.stdout.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(
+            stderr.contains("usage: uci") && stderr.contains("random"),
+            "{args:?}: {stderr}"
+        );
+    }
 }

@@ -2,17 +2,21 @@
 //!
 //! **What is tested.** `uci::run`, fed commands as text the way a GUI sends them, with a spy
 //! engine that records what it is asked:
-//! - `uci` answers with the engine's name and author, then `uciok`; `isready` with `readyok`;
+//! - `uci` answers with the program's and the engine's name, the author, the engine's settings
+//!   as `option` lines, then `uciok`; `isready` answers `readyok`;
 //! - `position startpos` and `position fen` (6 or 4 fields), with or without `moves`, give the
 //!   engine exactly that position, special moves included (castling, en passant, promotion,
 //!   under-promotion); the moves are played, so the position carries their history (a
 //!   repetition shows);
 //! - a move that is not legal keeps the moves before it and drops the rest, and an unreadable
 //!   `position` keeps the old position, both with an `info string`; `ucinewgame` goes back to
-//!   the start position;
+//!   the start position and tells the engine;
 //! - `go` asks for one move and answers `bestmove`: with the limits it gives (depth, nodes,
 //!   movetime), or `None` when it gives none so the engine uses its own; words it does not use
 //!   are skipped; `bestmove 0000` when there is no legal move;
+//! - `setoption` passes a value to the engine only after checking it against the engine's
+//!   settings (name in any case, spaces allowed; a number in range, or true / false), and
+//!   reports anything else with an `info string`;
 //! - spaces, tabs, Windows line endings and empty lines do not matter; unknown commands and words
 //!   are skipped, as the UCI spec asks; `quit` ends the session.
 //!
@@ -26,7 +30,7 @@ use std::time::Duration;
 use board::movegen::legal_moves;
 use board::moves::Move;
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, SearchLimits};
+use engine_api::{Engine, EngineOption, OptionKind, OptionValue, SearchLimits};
 
 /// Kiwipete (perft position 2): a busy middlegame position.
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -51,14 +55,60 @@ struct Question {
     limits: Option<SearchLimits>,
 }
 
-/// A test engine that records every question and answers with the first `n` legal moves (none
-/// when there are none), so every answer is known in advance.
+/// A test engine that records everything it is asked, and answers with the first `n` legal
+/// moves (none when there are none), so every answer is known in advance.
 #[derive(Default)]
 struct SpyEngine {
+    /// Every `get_moves` call.
     questions: Vec<Question>,
+    /// Every `set_option` call.
+    settings: Vec<(String, OptionValue)>,
+    /// How many times `new_game` was called.
+    new_games: usize,
 }
 
 impl Engine for SpyEngine {
+    /// `Spy`.
+    fn name(&self) -> &str {
+        "Spy"
+    }
+
+    /// Two number settings, one of them with a space in its name, and an on/off one.
+    fn options(&self) -> Vec<EngineOption> {
+        vec![
+            EngineOption {
+                name: "Hash".to_string(),
+                kind: OptionKind::Spin {
+                    default: 16,
+                    min: 1,
+                    max: 1024,
+                },
+            },
+            EngineOption {
+                name: "Move Overhead".to_string(),
+                kind: OptionKind::Spin {
+                    default: 10,
+                    min: 0,
+                    max: 5000,
+                },
+            },
+            EngineOption {
+                name: "Fast".to_string(),
+                kind: OptionKind::Check { default: false },
+            },
+        ]
+    }
+
+    /// Records the setting.
+    fn set_option(&mut self, name: &str, value: OptionValue) {
+        self.settings.push((name.to_string(), value));
+    }
+
+    /// Counts the call.
+    fn new_game(&mut self) {
+        self.new_games += 1;
+    }
+
     /// Does nothing: the UCI layer passes its limits to `get_moves`.
     fn set_limits(&mut self, _limits: SearchLimits) {}
 
@@ -98,15 +148,21 @@ fn bestmove_in(fen: &str) -> String {
     }
 }
 
-/// Runs `commands` through `uci::run` with a new spy engine. Returns the output lines and what
-/// the engine was asked.
-fn session(commands: &str) -> (Vec<String>, Vec<Question>) {
+/// Runs `commands` through `uci::run` with `engine`. Returns the output lines and the engine,
+/// with everything it recorded.
+fn run_with(mut engine: SpyEngine, commands: &str) -> (Vec<String>, SpyEngine) {
     let mut output = Vec::new();
-    let mut engine = SpyEngine::default();
     uci::run(commands.as_bytes(), &mut output, &mut engine)
         .expect("reading and writing memory does not fail");
     let text = String::from_utf8(output).expect("the output is text");
-    (text.lines().map(str::to_string).collect(), engine.questions)
+    (text.lines().map(str::to_string).collect(), engine)
+}
+
+/// Runs `commands` through `uci::run` with a new spy engine. Returns the output lines and what
+/// the engine was asked.
+fn session(commands: &str) -> (Vec<String>, Vec<Question>) {
+    let (lines, engine) = run_with(SpyEngine::default(), commands);
+    (lines, engine.questions)
 }
 
 /// The position (as FEN) that the engine is asked about when `commands` are followed by `go`.
@@ -116,16 +172,25 @@ fn position_after(commands: &str) -> String {
     questions[0].fen.clone()
 }
 
-// 1. `uci`: the engine's name and author, then `uciok`, which comes last because the GUI waits
-//    for it
+/// What the spy engine was asked to set by `commands`, and the output lines.
+fn settings_after(commands: &str) -> (Vec<(String, OptionValue)>, Vec<String>) {
+    let (lines, engine) = run_with(SpyEngine::default(), commands);
+    (engine.settings, lines)
+}
+
+// 1. `uci`: the program's name with the engine's, the author, one `option` line per setting of
+//    the engine, then `uciok`, which comes last because the GUI waits for it
 #[test]
-fn uci_gives_name_author_and_uciok() {
+fn uci_gives_names_author_options_and_uciok() {
     let (lines, _) = session("uci");
     assert_eq!(
         lines,
         [
-            format!("id name {}", uci::NAME),
+            format!("id name {} (Spy)", uci::NAME),
             "id author Binja".to_string(),
+            "option name Hash type spin default 16 min 1 max 1024".to_string(),
+            "option name Move Overhead type spin default 10 min 0 max 5000".to_string(),
+            "option name Fast type check default false".to_string(),
             "uciok".to_string()
         ]
     );
@@ -265,13 +330,17 @@ fn an_unreadable_position_keeps_the_old_one() {
     }
 }
 
-// 10. `ucinewgame` goes back to the start position
+// 10. `ucinewgame` goes back to the start position and tells the engine, once per `ucinewgame`
 #[test]
-fn ucinewgame_goes_back_to_the_start_position() {
+fn ucinewgame_goes_back_to_the_start_position_and_tells_the_engine() {
     assert_eq!(
         position_after("position startpos moves e2e4\nucinewgame"),
         START_FEN
     );
+    let (_, engine) = run_with(SpyEngine::default(), "ucinewgame\nisready\nucinewgame");
+    assert_eq!(engine.new_games, 2);
+    let (_, engine) = run_with(SpyEngine::default(), "position startpos\ngo");
+    assert_eq!(engine.new_games, 0);
 }
 
 // 11. `go` passes the limits it gives, and `None` when it gives none, so the engine uses its own
@@ -341,18 +410,15 @@ fn whitespace_and_line_endings_do_not_matter() {
 
 // 15. unknown commands give no answer, and unknown words before a command are skipped (the UCI
 //     spec's own example: `joho debug on` is `debug on`); a command's arguments are never taken
-//     for a command (`setoption name isready`); commands with nothing to do yet give no answer
+//     for a command (`setoption name isready` is about an option called isready); commands with
+//     nothing to do yet give no answer
 #[test]
 fn unknown_words_and_commands_are_skipped() {
     assert_eq!(session("hello\nfoo bar\n42").0, Vec::<String>::new());
     assert_eq!(session("joho isready").0, ["readyok"]);
-    for quiet in [
-        "setoption name isready value 1",
-        "debug on",
-        "register later",
-        "ponderhit",
-        "stop",
-    ] {
+    let (lines, _) = session("setoption name isready value 1");
+    assert!(!lines.contains(&"readyok".to_string()), "{lines:?}");
+    for quiet in ["debug on", "register later", "ponderhit", "stop"] {
         assert_eq!(session(quiet).0, Vec::<String>::new(), "{quiet}");
     }
 }
@@ -363,4 +429,87 @@ fn quit_ends_the_session() {
     let (lines, questions) = session("isready\nquit\nisready\ngo");
     assert_eq!(lines, ["readyok"]);
     assert!(questions.is_empty());
+}
+
+// 17. `setoption` passes the value to the engine, under the name the engine gave the setting:
+//     a number setting, the name in another case, a name with a space, an on/off setting in
+//     either case; the answer is silence
+#[test]
+fn setoption_passes_checked_values() {
+    let cases = [
+        (
+            "setoption name Hash value 64",
+            "Hash",
+            OptionValue::Spin(64),
+        ),
+        ("setoption name hash value 1", "Hash", OptionValue::Spin(1)),
+        (
+            "setoption name HASH value 1024",
+            "Hash",
+            OptionValue::Spin(1024),
+        ),
+        (
+            "setoption name Move Overhead value 30",
+            "Move Overhead",
+            OptionValue::Spin(30),
+        ),
+        (
+            "setoption name Fast value true",
+            "Fast",
+            OptionValue::Check(true),
+        ),
+        (
+            "setoption name fast value FALSE",
+            "Fast",
+            OptionValue::Check(false),
+        ),
+    ];
+    for (command, name, value) in cases {
+        let (settings, lines) = settings_after(command);
+        assert_eq!(settings, [(name.to_string(), value)], "{command}");
+        assert!(lines.is_empty(), "{command}: {lines:?}");
+    }
+}
+
+// 18. `setoption` with anything that does not fit changes nothing and answers an `info string`:
+//     an unknown name, no name, no value, a value that is not a number or is out of range, an
+//     on/off value that is neither true nor false
+#[test]
+fn setoption_rejects_what_does_not_fit() {
+    for bad in [
+        "setoption name Threads value 4",
+        "setoption",
+        "setoption name",
+        "setoption name Hash",
+        "setoption name Hash value",
+        "setoption name Hash value big",
+        "setoption name Hash value 0",
+        "setoption name Hash value 1025",
+        "setoption name Hash value 12.5",
+        "setoption name Fast value maybe",
+    ] {
+        let (settings, lines) = settings_after(bad);
+        assert!(settings.is_empty(), "{bad}: {settings:?}");
+        assert!(
+            lines.len() == 1 && lines[0].starts_with("info string"),
+            "{bad}: {lines:?}"
+        );
+    }
+}
+
+// 19. `run` takes an engine picked while the program runs, behind `Box<dyn Engine>`: the way the
+//     binary holds the engine named on its command line
+#[test]
+fn runs_an_engine_picked_at_runtime() {
+    let mut engine: Box<dyn Engine> = Box::new(SpyEngine::default());
+    let mut output = Vec::new();
+    uci::run("uci\ngo".as_bytes(), &mut output, engine.as_mut())
+        .expect("reading and writing memory does not fail");
+    let text = String::from_utf8(output).expect("the output is text");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some(format!("id name {} (Spy)", uci::NAME).as_str())
+    );
+    assert_eq!(lines.last().copied(), Some(bestmove_in(START_FEN).as_str()));
 }

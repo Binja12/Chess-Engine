@@ -31,6 +31,11 @@ impl RandomEngine {
 }
 
 impl Engine for RandomEngine {
+    /// `Random`.
+    fn name(&self) -> &str {
+        "Random"
+    }
+
     /// Keeps `limits` for the searches that get none of their own.
     fn set_limits(&mut self, limits: SearchLimits) {
         self.limits = limits;

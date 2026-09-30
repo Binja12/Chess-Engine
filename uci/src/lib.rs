@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use board::movegen::legal_moves;
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, SearchLimits};
+use engine_api::{Engine, EngineOption, OptionKind, OptionValue, SearchLimits};
 
-/// The engine's name, for `id name`: a placeholder until the engine gets its name.
+/// The program's name, for `id name` (followed by the engine's own name): a placeholder until the
+/// program gets its name.
 pub const NAME: &str = "Chess Engine";
 
 /// The engine's author, for `id author`.
@@ -48,14 +49,16 @@ struct Session {
 /// Reads UCI commands from `input`, one per line, and writes the answers to `output`, asking
 /// `engine` for its moves. Returns at `quit` or when the input ends (the GUI went away). Every
 /// answer is flushed at once, since the GUI waits for it before it sends the next command.
+/// `engine` can be any engine, also one picked while the program runs (a `Box<dyn Engine>`,
+/// passed as `engine.as_mut()`).
 ///
-/// Answered: `uci`, `isready`, `ucinewgame`, `position`, `go` (depth, nodes, movetime) and
-/// `quit`. Unknown commands, and the ones with nothing to do yet (`stop` without a search,
-/// `debug`, `setoption`, `register`, `ponderhit`), get no answer.
+/// Answered: `uci` (with the engine's settings), `isready`, `ucinewgame`, `position`, `setoption`,
+/// `go` (depth, nodes, movetime) and `quit`. Unknown commands, and the ones with nothing to do
+/// yet (`stop` without a search, `debug`, `register`, `ponderhit`), get no answer.
 pub fn run(
     input: impl BufRead,
     output: &mut impl Write,
-    engine: &mut impl Engine,
+    engine: &mut dyn Engine,
 ) -> io::Result<()> {
     let mut session = Session::new();
     for line in input.lines() {
@@ -66,13 +69,17 @@ pub fn run(
         };
         match command {
             "uci" => {
-                writeln!(output, "id name {NAME}")?;
+                writeln!(output, "id name {NAME} ({})", engine.name())?;
                 writeln!(output, "id author {AUTHOR}")?;
+                for option in engine.options() {
+                    writeln!(output, "{}", option_line(&option))?;
+                }
                 writeln!(output, "uciok")?;
             }
             "isready" => writeln!(output, "readyok")?,
-            "ucinewgame" => session.new_game(),
+            "ucinewgame" => session.new_game(engine),
             "position" => session.set_position(words, output)?,
+            "setoption" => set_option(words, output, engine)?,
             "go" => session.go(words, output, engine)?,
             "quit" => break,
             // known, but nothing to do yet
@@ -83,7 +90,7 @@ pub fn run(
     Ok(())
 }
 
-/// The commands that use what the session keeps.
+/// The commands that use what the session keeps. The other commands are plain functions below.
 impl Session {
     /// A new session, at the start position.
     fn new() -> Session {
@@ -92,9 +99,10 @@ impl Session {
         }
     }
 
-    /// `ucinewgame`: back to the start position.
-    fn new_game(&mut self) {
+    /// `ucinewgame`: back to the start position, and the engine forgets the old game.
+    fn new_game(&mut self, engine: &mut dyn Engine) {
         self.position = start_position();
+        engine.new_game();
     }
 
     /// `position startpos [moves ...]` or `position fen <FEN> [moves ...]`: sets the session's
@@ -155,12 +163,90 @@ impl Session {
         &self,
         words: impl Iterator<Item = &'a str>,
         output: &mut impl Write,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
     ) -> io::Result<()> {
         let best = engine.get_moves(&self.position, 1, parse_limits(words));
         match best.first() {
             Some(mv) => writeln!(output, "bestmove {mv}"),
             None => writeln!(output, "bestmove 0000"),
+        }
+    }
+}
+
+/// The line that announces `option` after `uci`, e.g.
+/// `option name Hash type spin default 16 min 1 max 1024`.
+fn option_line(option: &EngineOption) -> String {
+    match &option.kind {
+        OptionKind::Spin { default, min, max } => format!(
+            "option name {} type spin default {default} min {min} max {max}",
+            option.name
+        ),
+        OptionKind::Check { default } => {
+            format!("option name {} type check default {default}", option.name)
+        }
+    }
+}
+
+/// `setoption name <name> [value <value>]`: checks the setting against the engine's `options`,
+/// then passes it to `set_option` under the engine's own spelling of the name. Names may contain
+/// spaces and are matched in any case, as the UCI spec asks. An unknown name, or a value that
+/// does not fit the setting, changes nothing and is reported with an `info string`.
+fn set_option<'a>(
+    mut words: impl Iterator<Item = &'a str>,
+    output: &mut impl Write,
+    engine: &mut dyn Engine,
+) -> io::Result<()> {
+    if words.by_ref().find(|&word| word == "name").is_none() {
+        return writeln!(output, "info string setoption needs a name");
+    }
+    // the name is every word up to `value`, the value every word after it
+    let name = words
+        .by_ref()
+        .take_while(|&word| word != "value")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let value = words.collect::<Vec<_>>().join(" ");
+    let options = engine.options();
+    let Some(option) = options
+        .iter()
+        .find(|option| option.name.eq_ignore_ascii_case(&name))
+    else {
+        return writeln!(output, "info string there is no option called {name:?}");
+    };
+    match option_value(&option.kind, &value) {
+        Some(value) => {
+            engine.set_option(&option.name, value);
+            Ok(())
+        }
+        None => writeln!(
+            output,
+            "info string {value:?} is not a value for option {}",
+            option.name
+        ),
+    }
+}
+
+/// `value` as a value for an option of this kind: a whole number from `min` to `max` for a
+/// `Spin` option, `true` or `false` (in any case) for a `Check` one, or `None` when it is
+/// neither.
+fn option_value(kind: &OptionKind, value: &str) -> Option<OptionValue> {
+    match *kind {
+        OptionKind::Spin { min, max, .. } => {
+            let number: i64 = value.parse().ok()?;
+            if (min..=max).contains(&number) {
+                Some(OptionValue::Spin(number))
+            } else {
+                None
+            }
+        }
+        OptionKind::Check { .. } => {
+            if value.eq_ignore_ascii_case("true") {
+                Some(OptionValue::Check(true))
+            } else if value.eq_ignore_ascii_case("false") {
+                Some(OptionValue::Check(false))
+            } else {
+                None
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! # Random engine (CE-9, subtask CE-88)
+//! # Random engine (CE-9, subtask CE-88; its name: CE-10)
 //!
 //! **What is tested.** `RandomEngine` through the `Engine` trait:
 //! - it answers about the position it is given, whatever it was asked about before (it keeps no
@@ -12,7 +12,8 @@
 //! - the same seed gives the same answers, different seeds different ones, and seed 0 works too;
 //! - any limits, set with `set_limits` or passed to `get_moves`, still give a legal move: the
 //!   default limits, no limits at all, and ones that leave no depth, nodes or time;
-//! - `get_eval` is 0 for every position.
+//! - `get_eval` is 0 for every position;
+//! - it is called `Random` and offers no settings.
 //!
 //! An engine answering about the wrong position is caught by asking it many times: sooner or
 //! later it answers with a move that is illegal in the right one.
@@ -360,4 +361,12 @@ fn evaluates_every_position_as_0() {
     ] {
         assert_eq!(engine.get_eval(&pos), 0, "{context}");
     }
+}
+
+// 13. the random engine is called `Random` and offers no settings
+#[test]
+fn is_called_random_and_offers_no_settings() {
+    let engine = RandomEngine::new(13);
+    assert_eq!(engine.name(), "Random");
+    assert!(engine.options().is_empty());
 }
