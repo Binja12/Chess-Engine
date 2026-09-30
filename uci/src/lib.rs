@@ -1,0 +1,221 @@
+//! The UCI protocol (Universal Chess Interface): how chess GUIs such as Cute Chess, and
+//! lichess-bot, talk to an engine, one text command per line in, one answer per line out.
+//! [`run`] reads the commands and answers them with any [`Engine`]; the `uci` binary (main.rs)
+//! runs it on stdin and stdout.
+//!
+//! The UCI layer holds the game: `position` sets up a position and plays its moves, so the engine
+//! is asked about a position that carries the game's history (repetitions show).
+
+use std::io::{self, BufRead, Write};
+use std::iter::Peekable;
+use std::str::FromStr;
+use std::time::Duration;
+
+use board::movegen::legal_moves;
+use board::position::{Position, START_FEN};
+use engine_api::{Engine, SearchLimits};
+
+/// The engine's name, for `id name`: a placeholder until the engine gets its name.
+pub const NAME: &str = "Chess Engine";
+
+/// The engine's author, for `id author`.
+pub const AUTHOR: &str = "Binja";
+
+/// Every command a GUI can send (the UCI spec). A line's command is its first word from this
+/// list: the words before it are skipped, as the spec asks, and the words after it are its
+/// arguments, so an argument (`setoption name isready`) is never taken for a command.
+const COMMANDS: [&str; 11] = [
+    "uci",
+    "debug",
+    "isready",
+    "setoption",
+    "register",
+    "ucinewgame",
+    "position",
+    "go",
+    "stop",
+    "ponderhit",
+    "quit",
+];
+
+/// What the UCI layer keeps from one command to the next.
+struct Session {
+    /// The game's position, the one the next `go` searches: the start position until a
+    /// `position` command sets another. The engine keeps no game: `go` hands it this position.
+    position: Position,
+}
+
+/// Reads UCI commands from `input`, one per line, and writes the answers to `output`, asking
+/// `engine` for its moves. Returns at `quit` or when the input ends (the GUI went away). Every
+/// answer is flushed at once, since the GUI waits for it before it sends the next command.
+///
+/// Answered: `uci`, `isready`, `ucinewgame`, `position`, `go` (depth, nodes, movetime) and
+/// `quit`. Unknown commands, and the ones with nothing to do yet (`stop` without a search,
+/// `debug`, `setoption`, `register`, `ponderhit`), get no answer.
+pub fn run(
+    input: impl BufRead,
+    output: &mut impl Write,
+    engine: &mut impl Engine,
+) -> io::Result<()> {
+    let mut session = Session::new();
+    for line in input.lines() {
+        let line = line?;
+        let mut words = line.split_whitespace();
+        let Some(command) = words.find(|word| COMMANDS.contains(word)) else {
+            continue;
+        };
+        match command {
+            "uci" => {
+                writeln!(output, "id name {NAME}")?;
+                writeln!(output, "id author {AUTHOR}")?;
+                writeln!(output, "uciok")?;
+            }
+            "isready" => writeln!(output, "readyok")?,
+            "ucinewgame" => session.new_game(),
+            "position" => session.set_position(words, output)?,
+            "go" => session.go(words, output, engine)?,
+            "quit" => break,
+            // known, but nothing to do yet
+            _ => {}
+        }
+        output.flush()?;
+    }
+    Ok(())
+}
+
+/// The commands that use what the session keeps.
+impl Session {
+    /// A new session, at the start position.
+    fn new() -> Session {
+        Session {
+            position: start_position(),
+        }
+    }
+
+    /// `ucinewgame`: back to the start position.
+    fn new_game(&mut self) {
+        self.position = start_position();
+    }
+
+    /// `position startpos [moves ...]` or `position fen <FEN> [moves ...]`: sets the session's
+    /// position to the start position or to the FEN, then plays the moves (UCI text such as
+    /// `e2e4` or `e7e8q`). A position that cannot be read keeps the old one; a move that is not
+    /// legal keeps the moves before it and drops the rest. Both are reported with an
+    /// `info string`.
+    fn set_position<'a>(
+        &mut self,
+        mut words: impl Iterator<Item = &'a str>,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        let mut new_position = match words.next() {
+            Some("startpos") => {
+                // skip anything up to `moves`
+                words.by_ref().find(|&word| word == "moves");
+                start_position()
+            }
+            Some("fen") => {
+                // the FEN is every word up to `moves`
+                let fen = words
+                    .by_ref()
+                    .take_while(|&word| word != "moves")
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                match Position::from_fen(&fen) {
+                    Ok(pos) => pos,
+                    Err(error) => {
+                        writeln!(output, "info string invalid FEN {fen:?}: {error}")?;
+                        return Ok(());
+                    }
+                }
+            }
+            _ => {
+                writeln!(output, "info string position needs startpos or fen")?;
+                return Ok(());
+            }
+        };
+        for text in words {
+            let legal = legal_moves(&mut new_position);
+            let Some(&mv) = legal.as_slice().iter().find(|mv| mv.to_string() == text) else {
+                writeln!(
+                    output,
+                    "info string {text} is not a legal move here: it and the moves after it are \
+                     ignored"
+                )?;
+                break;
+            };
+            new_position.make_move(mv);
+        }
+        self.position = new_position;
+        Ok(())
+    }
+
+    /// `go [depth N] [nodes N] [movetime MS]`: asks `engine` for its best move in the session's
+    /// position and answers `bestmove`, or `bestmove 0000` when there is no legal move.
+    fn go<'a>(
+        &self,
+        words: impl Iterator<Item = &'a str>,
+        output: &mut impl Write,
+        engine: &mut impl Engine,
+    ) -> io::Result<()> {
+        let best = engine.get_moves(&self.position, 1, parse_limits(words));
+        match best.first() {
+            Some(mv) => writeln!(output, "bestmove {mv}"),
+            None => writeln!(output, "bestmove 0000"),
+        }
+    }
+}
+
+/// The standard start position.
+fn start_position() -> Position {
+    Position::from_fen(START_FEN).expect("the start FEN is valid")
+}
+
+/// The limits a `go` command gives: `depth`, `nodes` and `movetime` (in milliseconds), or `None`
+/// when it gives none of them, so the engine uses its own limits (the defaults unless
+/// `set_limits` changed them). A limit without a number after it is skipped. The clock times
+/// (`wtime`, `btime`, `winc`, `binc`, `movestogo`) and `mate` are read with their numbers but
+/// not used yet: how a clock becomes a limit is still open. `infinite` needs `stop` (CE-92), so
+/// it is not handled yet either; `ponder`, `searchmoves` and unknown words are skipped.
+fn parse_limits<'a>(words: impl Iterator<Item = &'a str>) -> Option<SearchLimits> {
+    let mut words = words.peekable();
+    let mut limits = SearchLimits {
+        depth: None,
+        nodes: None,
+        time: None,
+    };
+    while let Some(word) = words.next() {
+        match word {
+            "depth" => {
+                if let Some(depth) = next_number(&mut words) {
+                    limits.depth = Some(depth);
+                }
+            }
+            "nodes" => {
+                if let Some(nodes) = next_number(&mut words) {
+                    limits.nodes = Some(nodes);
+                }
+            }
+            "movetime" => {
+                if let Some(ms) = next_number(&mut words) {
+                    limits.time = Some(Duration::from_millis(ms));
+                }
+            }
+            "wtime" | "btime" | "winc" | "binc" | "movestogo" | "mate" => {
+                next_number::<i64>(&mut words);
+            }
+            _ => {}
+        }
+    }
+    if limits.depth.is_some() || limits.nodes.is_some() || limits.time.is_some() {
+        Some(limits)
+    } else {
+        None
+    }
+}
+
+/// The next word as a number, taken only if it is one: otherwise it stays for the next reader.
+fn next_number<'a, T: FromStr>(words: &mut Peekable<impl Iterator<Item = &'a str>>) -> Option<T> {
+    let number = words.peek()?.parse().ok()?;
+    words.next();
+    Some(number)
+}
