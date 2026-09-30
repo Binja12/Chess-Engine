@@ -1,11 +1,12 @@
-//! # UCI binary (CE-10, subtask CE-91)
+//! # UCI binary (CE-10, subtasks CE-91 and CE-94)
 //!
 //! **What is tested.** The compiled `uci` binary, with the random engine behind it, talked to
 //! through pipes one command at a time, the way a GUI does: it waits for each answer before it
 //! sends the next command. An answer that is never flushed makes these tests fail after
 //! `TIMEOUT` instead of hanging.
-//! - a whole session: `uci` → `uciok`, `isready` → `readyok`, `position` and `go` → a legal
-//!   `bestmove`, `quit` → the process ends successfully;
+//! - a whole session: `uci` → `uciok`, `isready` → `readyok`, `position` and `go` → the random
+//!   engine's `info` line and a legal `bestmove` (the move the `info` line shows), `quit` → the
+//!   process ends successfully;
 //! - the process also ends when its input is closed without `quit` (the GUI went away);
 //! - the engine is the one named on the command line, in any case (`uci random`), and the random
 //!   engine without a name; an unknown name or more than one argument ends the process at once
@@ -164,6 +165,10 @@ fn a_gui_session_one_command_at_a_time() {
         legal.iter().any(|mv| mv == played),
         "{played} is not a legal move after 1. e4"
     );
+    // the random engine's one report: depth 1, no idea of the score, Black's 20 legal moves looked
+    // at, and the move it plays
+    let info = format!("info depth 1 score cp 0 nodes 20 pv {played}");
+    assert!(answer.contains(&info), "{answer:?}");
 
     engine.send("quit");
     assert!(engine.wait().success());

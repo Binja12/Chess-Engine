@@ -1,4 +1,4 @@
-//! # UCI protocol (CE-10, subtask CE-91)
+//! # UCI protocol (CE-10, subtasks CE-91 and CE-94)
 //!
 //! **What is tested.** `uci::run`, fed commands as text the way a GUI sends them, with a spy
 //! engine that records what it is asked:
@@ -13,7 +13,8 @@
 //!   the start position and tells the engine;
 //! - `go` asks for one move and answers `bestmove`: with the limits it gives (depth, nodes,
 //!   movetime), or `None` when it gives none so the engine uses its own; words it does not use
-//!   are skipped; `bestmove 0000` when there is no legal move;
+//!   are skipped; `bestmove 0000` when there is no legal move; what the engine reports while it
+//!   searches comes out as `info` lines, before `bestmove`;
 //! - `setoption` passes a value to the engine only after checking it against the engine's
 //!   settings (name in any case, spaces allowed; a number in range, or true / false), and
 //!   reports anything else with an `info string`;
@@ -28,9 +29,9 @@
 use std::time::Duration;
 
 use board::movegen::legal_moves;
-use board::moves::Move;
+use board::moves::{Move, QUIET};
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, EngineOption, OptionKind, OptionValue, SearchLimits};
+use engine_api::{Engine, EngineOption, OptionKind, OptionValue, Score, SearchInfo, SearchLimits};
 
 /// Kiwipete (perft position 2): a busy middlegame position.
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -41,7 +42,7 @@ const AFTER_E4: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0
 /// The position after 1. e4 e5, White to move.
 const AFTER_E4_E5: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
 
-/// What the spy engine was asked in one `get_moves` call.
+/// What the spy engine was asked in one `get_moves_with_info` call.
 #[derive(Debug)]
 struct Question {
     /// The position, as FEN.
@@ -59,8 +60,10 @@ struct Question {
 /// moves (none when there are none), so every answer is known in advance.
 #[derive(Default)]
 struct SpyEngine {
-    /// Every `get_moves` call.
+    /// Every `get_moves_with_info` call.
     questions: Vec<Question>,
+    /// What it reports during every search (none unless a test sets them).
+    reports: Vec<SearchInfo>,
     /// Every `set_option` call.
     settings: Vec<(String, OptionValue)>,
     /// How many times `new_game` was called.
@@ -109,17 +112,27 @@ impl Engine for SpyEngine {
         self.new_games += 1;
     }
 
-    /// Does nothing: the UCI layer passes its limits to `get_moves`.
+    /// Does nothing: the UCI layer passes its limits to `get_moves_with_info`.
     fn set_limits(&mut self, _limits: SearchLimits) {}
 
-    /// Records the question and answers with the first `n` legal moves.
-    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move> {
+    /// Records the question, reports the scripted reports and answers with the first `n` legal
+    /// moves.
+    fn get_moves_with_info(
+        &mut self,
+        pos: &Position,
+        n: usize,
+        limits: Option<SearchLimits>,
+        report: &mut dyn FnMut(&SearchInfo),
+    ) -> Vec<Move> {
         self.questions.push(Question {
             fen: pos.to_fen(),
             repetition: pos.is_threefold_repetition(),
             n,
             limits,
         });
+        for info in &self.reports {
+            report(info);
+        }
         first_moves(pos, n)
     }
 
@@ -497,7 +510,49 @@ fn setoption_rejects_what_does_not_fit() {
     }
 }
 
-// 19. `run` takes an engine picked while the program runs, behind `Box<dyn Engine>`: the way the
+// 19. what the engine reports while it searches comes out as `info` lines, in order and before
+//     `bestmove`: a score in centipawns, a mate for and against the side to move, a report
+//     without a line
+#[test]
+fn reports_come_out_as_info_lines_before_bestmove() {
+    let b1a3 = Move::new(1, 16, QUIET);
+    let b8a6 = Move::new(57, 40, QUIET);
+    let engine = SpyEngine {
+        reports: vec![
+            SearchInfo {
+                depth: 1,
+                score: Score::Centipawns(20),
+                nodes: 20,
+                pv: vec![b1a3],
+            },
+            SearchInfo {
+                depth: 2,
+                score: Score::Mate(3),
+                nodes: 400,
+                pv: vec![b1a3, b8a6],
+            },
+            SearchInfo {
+                depth: 3,
+                score: Score::Mate(-2),
+                nodes: 9000,
+                pv: Vec::new(),
+            },
+        ],
+        ..SpyEngine::default()
+    };
+    let (lines, _) = run_with(engine, "go");
+    assert_eq!(
+        lines,
+        [
+            "info depth 1 score cp 20 nodes 20 pv b1a3".to_string(),
+            "info depth 2 score mate 3 nodes 400 pv b1a3 b8a6".to_string(),
+            "info depth 3 score mate -2 nodes 9000".to_string(),
+            bestmove_in(START_FEN)
+        ]
+    );
+}
+
+// 20. `run` takes an engine picked while the program runs, behind `Box<dyn Engine>`: the way the
 //     binary holds the engine named on its command line
 #[test]
 fn runs_an_engine_picked_at_runtime() {

@@ -40,6 +40,30 @@ impl Default for SearchLimits {
     }
 }
 
+/// How good a position is for the side to move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Score {
+    /// In centipawns: +100 means the side to move is about a pawn better (UCI `score cp`).
+    Centipawns(i32),
+    /// A forced mate in this many moves (not half-moves): positive when the side to move gives
+    /// it, negative when it gets mated (UCI `score mate`).
+    Mate(i32),
+}
+
+/// What a search has found so far. An engine reports it while it searches, e.g. each time it
+/// finishes a depth; the UCI binary prints each report as an `info` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchInfo {
+    /// How many half-moves ahead it has searched.
+    pub depth: u32,
+    /// How good the position is for the side to move, as far as it has looked.
+    pub score: Score,
+    /// How many positions it has looked at so far.
+    pub nodes: u64,
+    /// The line it expects (the principal variation): its best move, then the best replies.
+    pub pv: Vec<Move>,
+}
+
 /// A setting an engine offers, such as the size of its hash table. The UCI binary announces it
 /// after `uci` as an `option` line, and passes the values a GUI sets for it to `set_option`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,9 +97,10 @@ pub enum OptionValue {
 /// A position reached by playing the game's moves carries their history, so the engine can see
 /// repetitions.
 ///
-/// An engine writes `name`, `set_limits`, `get_moves` and `get_eval`. The other methods come
-/// with the trait: an engine without settings or memory between games keeps the do-nothing
-/// `options`, `set_option` and `new_game`.
+/// An engine writes `name`, `set_limits`, `get_moves_with_info` and `get_eval`. The other
+/// methods come with the trait: `get_moves` is `get_moves_with_info` without the reports, and an
+/// engine without settings or memory between games keeps the do-nothing `options`,
+/// `set_option` and `new_game`.
 pub trait Engine {
     /// The engine's name, e.g. `Random`, for UCI `id name`.
     fn name(&self) -> &str;
@@ -105,7 +130,22 @@ pub trait Engine {
     /// repetition, insufficient material) still gets moves: ending the game is up to whoever
     /// runs the engine. `limits` bounds this search only; `None` searches with the limits from
     /// `set_limits`, or the default limits if it was never called.
-    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move>;
+    ///
+    /// This is `get_moves_with_info` with the reports thrown away.
+    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move> {
+        self.get_moves_with_info(pos, n, limits, &mut |_| {})
+    }
+
+    /// `get_moves`, reporting what the search has found so far to `report` while it searches
+    /// (e.g. once per finished depth). The last report describes the answer: its line starts with
+    /// the best move.
+    fn get_moves_with_info(
+        &mut self,
+        pos: &Position,
+        n: usize,
+        limits: Option<SearchLimits>,
+        report: &mut dyn FnMut(&SearchInfo),
+    ) -> Vec<Move>;
 
     /// The engine's evaluation of `pos` in centipawns, from the side to move's point of view:
     /// +100 means the side to move is about a pawn better.

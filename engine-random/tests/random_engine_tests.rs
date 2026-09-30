@@ -1,4 +1,4 @@
-//! # Random engine (CE-9, subtask CE-88; its name: CE-10)
+//! # Random engine (CE-9, subtask CE-88; its name and reports: CE-10)
 //!
 //! **What is tested.** `RandomEngine` through the `Engine` trait:
 //! - it answers about the position it is given, whatever it was asked about before (it keeps no
@@ -13,7 +13,8 @@
 //! - any limits, set with `set_limits` or passed to `get_moves`, still give a legal move: the
 //!   default limits, no limits at all, and ones that leave no depth, nodes or time;
 //! - `get_eval` is 0 for every position;
-//! - it is called `Random` and offers no settings.
+//! - it is called `Random`, offers no settings, and reports once per search (depth 1, score 0,
+//!   the legal moves as nodes, the move it plays as the line), nothing when it plays nothing.
 //!
 //! An engine answering about the wrong position is caught by asking it many times: sooner or
 //! later it answers with a move that is illegal in the right one.
@@ -31,7 +32,7 @@ use std::time::Duration;
 use board::movegen::legal_moves;
 use board::moves::Move;
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, SearchLimits};
+use engine_api::{Engine, Score, SearchInfo, SearchLimits};
 use engine_random::RandomEngine;
 
 /// How many times a test asks about one position.
@@ -369,4 +370,35 @@ fn is_called_random_and_offers_no_settings() {
     let engine = RandomEngine::new(13);
     assert_eq!(engine.name(), "Random");
     assert!(engine.options().is_empty());
+}
+
+// 14. it reports once per search: depth 1 (it looks one move ahead), score 0 (it has no idea who
+//     is better), every legal move as a node, and the move it plays first as the line; nothing
+//     when there is no legal move, or when no move is asked for
+#[test]
+fn reports_once_per_search() {
+    let mut engine = RandomEngine::new(14);
+    let mut reports = Vec::new();
+    for (fen, legal_count) in [(START_FEN, 20), (KIWIPETE, 48)] {
+        for n in [1, 3] {
+            reports.clear();
+            let moves = engine
+                .get_moves_with_info(&parse(fen), n, None, &mut |info| reports.push(info.clone()));
+            let expected = SearchInfo {
+                depth: 1,
+                score: Score::Centipawns(0),
+                nodes: legal_count,
+                pv: vec![moves[0]],
+            };
+            assert_eq!(reports, [expected], "{fen}, {n} asked");
+        }
+    }
+    for (context, pos, n) in [
+        ("fool's mate", play(&FOOLS_MATE), 1),
+        ("0 asked", parse(START_FEN), 0),
+    ] {
+        reports.clear();
+        engine.get_moves_with_info(&pos, n, None, &mut |info| reports.push(info.clone()));
+        assert!(reports.is_empty(), "{context}: {reports:?}");
+    }
 }

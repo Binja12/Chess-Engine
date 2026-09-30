@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use board::movegen::legal_moves;
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, EngineOption, OptionKind, OptionValue, SearchLimits};
+use engine_api::{Engine, EngineOption, OptionKind, OptionValue, Score, SearchInfo, SearchLimits};
 
 /// The program's name, for `id name` (followed by the engine's own name): a placeholder until the
 /// program gets its name.
@@ -53,8 +53,9 @@ struct Session {
 /// passed as `engine.as_mut()`).
 ///
 /// Answered: `uci` (with the engine's settings), `isready`, `ucinewgame`, `position`, `setoption`,
-/// `go` (depth, nodes, movetime) and `quit`. Unknown commands, and the ones with nothing to do
-/// yet (`stop` without a search, `debug`, `register`, `ponderhit`), get no answer.
+/// `go` (depth, nodes, movetime; with the engine's reports as `info` lines) and `quit`. Unknown
+/// commands, and the ones with nothing to do yet (`stop` without a search, `debug`, `register`,
+/// `ponderhit`), get no answer.
 pub fn run(
     input: impl BufRead,
     output: &mut impl Write,
@@ -158,14 +159,27 @@ impl Session {
     }
 
     /// `go [depth N] [nodes N] [movetime MS]`: asks `engine` for its best move in the session's
-    /// position and answers `bestmove`, or `bestmove 0000` when there is no legal move.
+    /// position and answers `bestmove`, or `bestmove 0000` when there is no legal move. What the
+    /// engine reports while it searches is written at once, one `info` line per report, so a GUI
+    /// can show the search as it goes.
     fn go<'a>(
         &self,
         words: impl Iterator<Item = &'a str>,
         output: &mut impl Write,
         engine: &mut dyn Engine,
     ) -> io::Result<()> {
-        let best = engine.get_moves(&self.position, 1, parse_limits(words));
+        let limits = parse_limits(words);
+        // a report cannot return an error, so the first one is kept for after the search
+        let mut write_error = None;
+        let best = engine.get_moves_with_info(&self.position, 1, limits, &mut |info| {
+            if write_error.is_none() {
+                let written = writeln!(output, "{}", info_line(info)).and_then(|()| output.flush());
+                write_error = written.err();
+            }
+        });
+        if let Some(error) = write_error {
+            return Err(error);
+        }
         match best.first() {
             Some(mv) => writeln!(output, "bestmove {mv}"),
             None => writeln!(output, "bestmove 0000"),
@@ -254,6 +268,24 @@ fn option_value(kind: &OptionKind, value: &str) -> Option<OptionValue> {
 /// The standard start position.
 fn start_position() -> Position {
     Position::from_fen(START_FEN).expect("the start FEN is valid")
+}
+
+/// The `info` line for a report, e.g. `info depth 6 score cp 35 nodes 12000 pv e2e4 e7e5`; a
+/// report without a line has no `pv`.
+fn info_line(info: &SearchInfo) -> String {
+    let score = match info.score {
+        Score::Centipawns(centipawns) => format!("cp {centipawns}"),
+        Score::Mate(moves) => format!("mate {moves}"),
+    };
+    let mut line = format!(
+        "info depth {} score {score} nodes {}",
+        info.depth, info.nodes
+    );
+    if !info.pv.is_empty() {
+        let pv: Vec<String> = info.pv.iter().map(|mv| mv.to_string()).collect();
+        line = format!("{line} pv {}", pv.join(" "));
+    }
+    line
 }
 
 /// The limits a `go` command gives: `depth`, `nodes` and `movetime` (in milliseconds), or `None`
