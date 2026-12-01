@@ -64,6 +64,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-ab"
+version = "0.1.0"
+dependencies = [
+ "board",
+ "engine-api",
+ "engine-random",
+]
+
+[[package]]
 name = "engine-api"
 version = "0.1.0"
 dependencies = [
