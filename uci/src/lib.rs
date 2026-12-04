@@ -9,6 +9,9 @@
 use std::io::{self, BufRead, Write};
 use std::iter::Peekable;
 use std::str::FromStr;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::Duration;
 
 use board::movegen::legal_moves;
@@ -21,6 +24,10 @@ pub const NAME: &str = "Chess Engine";
 
 /// The engine's author, for `id author`.
 pub const AUTHOR: &str = "Binja";
+
+/// The UCI layer's own setting, announced after the engine's: whether a command that arrives
+/// during a search stops it and then runs (on), or is dropped (off, the default).
+const STOP_ON: &str = "stop_on";
 
 /// Every command a GUI can send (the UCI spec). A line's command is its first word from this
 /// list: the words before it are skipped, as the spec asks, and the words after it are its
@@ -44,6 +51,16 @@ struct Session {
     /// The game's position, the one the next `go` searches: the start position until a
     /// `position` command sets another. The engine keeps no game: `go` hands it this position.
     position: Position,
+    /// The `stop_on` setting: off until `setoption` turns it on.
+    stop_on: bool,
+}
+
+/// What reaches the main loop.
+enum Message {
+    /// A line of input.
+    Line(String),
+    /// The input ended, or could not be read.
+    InputEnded(io::Result<()>),
 }
 
 /// Reads UCI commands from `input`, one per line, and writes the answers to `output`, asking
@@ -52,43 +69,84 @@ struct Session {
 /// `engine` can be any engine, also one picked while the program runs (a `Box<dyn Engine>`,
 /// passed as `engine.as_mut()`).
 ///
-/// Answered: `uci` (with the engine's settings), `isready`, `ucinewgame`, `position`, `setoption`,
-/// `go` (depth, nodes, movetime; with the engine's reports as `info` lines) and `quit`. Unknown
-/// commands, and the ones with nothing to do yet (`stop` without a search, `debug`, `register`,
-/// `ponderhit`), get no answer.
+/// The input is read on a thread of its own, which passes every line to the main loop as a
+/// message: the main loop waits for messages, not for the input, so that other threads can reach
+/// it too. It is the only one that writes to `output`.
+///
+/// Answered: `uci` (with the engine's settings and `stop_on`), `isready`, `ucinewgame`,
+/// `position`, `setoption`, `go` (depth, nodes, movetime; with the engine's reports as `info`
+/// lines), `stop` (no search is running) and `quit`. Unknown commands, and the ones with nothing
+/// to do yet (`debug`, `register`, `ponderhit`), get no answer.
 pub fn run(
-    input: impl BufRead,
+    input: impl BufRead + Send,
     output: &mut impl Write,
     engine: &mut dyn Engine,
 ) -> io::Result<()> {
-    let mut session = Session::new();
-    for line in input.lines() {
-        let line = line?;
-        let mut words = line.split_whitespace();
-        let Some(command) = words.find(|word| COMMANDS.contains(word)) else {
-            continue;
-        };
-        match command {
-            "uci" => {
-                writeln!(output, "id name {NAME} ({})", engine.name())?;
-                writeln!(output, "id author {AUTHOR}")?;
-                for option in engine.options() {
-                    writeln!(output, "{}", option_line(&option))?;
+    let (sender, receiver) = mpsc::channel();
+    // every thread started in the scope has ended when the scope returns
+    thread::scope(|scope| {
+        scope.spawn(move || read_input(input, sender));
+        let mut session = Session::new();
+        for message in receiver {
+            let line = match message {
+                Message::Line(line) => line,
+                Message::InputEnded(result) => return result,
+            };
+            let mut words = line.split_whitespace();
+            let Some(command) = command(&mut words) else {
+                continue;
+            };
+            match command {
+                "uci" => {
+                    writeln!(output, "id name {NAME} ({})", engine.name())?;
+                    writeln!(output, "id author {AUTHOR}")?;
+                    for option in engine.options() {
+                        writeln!(output, "{}", option_line(&option))?;
+                    }
+                    writeln!(output, "{}", option_line(&stop_on_option()))?;
+                    writeln!(output, "uciok")?;
                 }
-                writeln!(output, "uciok")?;
+                "isready" => writeln!(output, "readyok")?,
+                "ucinewgame" => session.new_game(engine),
+                "position" => session.set_position(words, output)?,
+                "setoption" => session.set_option(words, output, engine)?,
+                "go" => session.go(words, output, engine)?,
+                // the loop does not read a command while a search runs, so none is running here
+                "stop" => writeln!(output, "info string no search is running")?,
+                "quit" => break,
+                // known, but nothing to do yet
+                _ => {}
             }
-            "isready" => writeln!(output, "readyok")?,
-            "ucinewgame" => session.new_game(engine),
-            "position" => session.set_position(words, output)?,
-            "setoption" => set_option(words, output, engine)?,
-            "go" => session.go(words, output, engine)?,
-            "quit" => break,
-            // known, but nothing to do yet
-            _ => {}
+            output.flush()?;
         }
-        output.flush()?;
+        Ok(())
+    })
+}
+
+/// The input thread: sends every line of `input` to the main loop, then that the input ended, or
+/// the error that ended it. It stops after a `quit` line without reading on, so that the session
+/// can end while the input is still open, and when the main loop is gone.
+fn read_input(input: impl BufRead, sender: Sender<Message>) {
+    for line in input.lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                let _ = sender.send(Message::InputEnded(Err(error)));
+                return;
+            }
+        };
+        let quit = command(&mut line.split_whitespace()) == Some("quit");
+        if sender.send(Message::Line(line)).is_err() || quit {
+            return;
+        }
     }
-    Ok(())
+    let _ = sender.send(Message::InputEnded(Ok(())));
+}
+
+/// The command of a line: its first word that is a UCI command (the words before it are skipped).
+/// `words` is left after it, at the command's arguments.
+fn command<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    words.find(|word| COMMANDS.contains(word))
 }
 
 /// The commands that use what the session keeps. The other commands are plain functions below.
@@ -97,6 +155,7 @@ impl Session {
     fn new() -> Session {
         Session {
             position: start_position(),
+            stop_on: false,
         }
     }
 
@@ -161,7 +220,7 @@ impl Session {
     /// `go [depth N] [nodes N] [movetime MS]`: asks `engine` for its best move in the session's
     /// position and answers `bestmove`, or `bestmove 0000` when there is no legal move. What the
     /// engine reports while it searches is written at once, one `info` line per report, so a GUI
-    /// can show the search as it goes.
+    /// can show the search as it goes. The engine's run flag is set first, so the search runs.
     fn go<'a>(
         &self,
         words: impl Iterator<Item = &'a str>,
@@ -171,6 +230,7 @@ impl Session {
         let limits = parse_limits(words);
         // a report cannot return an error, so the first one is kept for after the search
         let mut write_error = None;
+        engine.run_flag().store(true, Ordering::Relaxed);
         let best = engine.get_moves_with_info(&self.position, 1, limits, &mut |info| {
             if write_error.is_none() {
                 let written = writeln!(output, "{}", info_line(info)).and_then(|()| output.flush());
@@ -185,6 +245,66 @@ impl Session {
             None => writeln!(output, "bestmove 0000"),
         }
     }
+
+    /// `setoption name <name> [value <value>]`: `stop_on` is the UCI layer's own setting and is
+    /// kept here; any other setting is checked against the engine's `options`, then passed to
+    /// the engine's `set_option` under the engine's own spelling of the name. Names may contain
+    /// spaces and are matched in any case, as the UCI spec asks. An unknown name, or a value that
+    /// does not fit the setting, changes nothing and is reported with an `info string`.
+    fn set_option<'a>(
+        &mut self,
+        mut words: impl Iterator<Item = &'a str>,
+        output: &mut impl Write,
+        engine: &mut dyn Engine,
+    ) -> io::Result<()> {
+        if words.by_ref().find(|&word| word == "name").is_none() {
+            return writeln!(output, "info string setoption needs a name");
+        }
+        // the name is every word up to `value`, the value every word after it
+        let name = words
+            .by_ref()
+            .take_while(|&word| word != "value")
+            .collect::<Vec<_>>()
+            .join(" ");
+        let value = words.collect::<Vec<_>>().join(" ");
+        let own = stop_on_option();
+        let options = engine.options();
+        let is_own = own.name.eq_ignore_ascii_case(&name);
+        let option = if is_own {
+            &own
+        } else {
+            let Some(option) = options
+                .iter()
+                .find(|option| option.name.eq_ignore_ascii_case(&name))
+            else {
+                return writeln!(output, "info string there is no option called {name:?}");
+            };
+            option
+        };
+        match option_value(&option.kind, &value) {
+            Some(OptionValue::Check(on)) if is_own => {
+                self.stop_on = on;
+                Ok(())
+            }
+            Some(value) => {
+                engine.set_option(&option.name, value);
+                Ok(())
+            }
+            None => writeln!(
+                output,
+                "info string {value:?} is not a value for option {}",
+                option.name
+            ),
+        }
+    }
+}
+
+/// The UCI layer's own setting `stop_on`, as an option: on or off, off by default.
+fn stop_on_option() -> EngineOption {
+    EngineOption {
+        name: STOP_ON.to_string(),
+        kind: OptionKind::Check { default: false },
+    }
 }
 
 /// The line that announces `option` after `uci`, e.g.
@@ -198,45 +318,6 @@ fn option_line(option: &EngineOption) -> String {
         OptionKind::Check { default } => {
             format!("option name {} type check default {default}", option.name)
         }
-    }
-}
-
-/// `setoption name <name> [value <value>]`: checks the setting against the engine's `options`,
-/// then passes it to `set_option` under the engine's own spelling of the name. Names may contain
-/// spaces and are matched in any case, as the UCI spec asks. An unknown name, or a value that
-/// does not fit the setting, changes nothing and is reported with an `info string`.
-fn set_option<'a>(
-    mut words: impl Iterator<Item = &'a str>,
-    output: &mut impl Write,
-    engine: &mut dyn Engine,
-) -> io::Result<()> {
-    if words.by_ref().find(|&word| word == "name").is_none() {
-        return writeln!(output, "info string setoption needs a name");
-    }
-    // the name is every word up to `value`, the value every word after it
-    let name = words
-        .by_ref()
-        .take_while(|&word| word != "value")
-        .collect::<Vec<_>>()
-        .join(" ");
-    let value = words.collect::<Vec<_>>().join(" ");
-    let options = engine.options();
-    let Some(option) = options
-        .iter()
-        .find(|option| option.name.eq_ignore_ascii_case(&name))
-    else {
-        return writeln!(output, "info string there is no option called {name:?}");
-    };
-    match option_value(&option.kind, &value) {
-        Some(value) => {
-            engine.set_option(&option.name, value);
-            Ok(())
-        }
-        None => writeln!(
-            output,
-            "info string {value:?} is not a value for option {}",
-            option.name
-        ),
     }
 }
 

@@ -2,7 +2,7 @@
 //! when no name is given), speaking UCI on stdin and stdout. Chess GUIs (Cute Chess) and
 //! lichess-bot start it and talk to it through pipes.
 
-use std::io;
+use std::io::{self, BufReader};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,7 +33,8 @@ fn main() -> ExitCode {
         return usage(&format!("there is no engine called {name:?}"));
     };
     match uci::run(
-        io::stdin().lock(),
+        // not `stdin().lock()`: a lock cannot move to the thread that reads the input
+        BufReader::new(io::stdin()),
         &mut io::stdout().lock(),
         engine.as_mut(),
     ) {

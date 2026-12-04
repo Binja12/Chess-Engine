@@ -1,9 +1,10 @@
-//! # UCI protocol (CE-10, subtasks CE-91 and CE-94)
+//! # UCI protocol (CE-10, subtasks CE-91, CE-92 and CE-94)
 //!
 //! **What is tested.** `uci::run`, fed commands as text the way a GUI sends them, with a spy
 //! engine that records what it is asked:
 //! - `uci` answers with the program's and the engine's name, the author, the engine's settings
-//!   as `option` lines, then `uciok`; `isready` answers `readyok`;
+//!   and the UCI layer's own `stop_on` as `option` lines, then `uciok`; `isready` answers
+//!   `readyok`;
 //! - `position startpos` and `position fen` (6 or 4 fields), with or without `moves`, give the
 //!   engine exactly that position, special moves included (castling, en passant, promotion,
 //!   under-promotion); the moves are played, so the position carries their history (a
@@ -14,20 +15,24 @@
 //! - `go` asks for one move and answers `bestmove`: with the limits it gives (depth, nodes,
 //!   movetime), or `None` when it gives none so the engine uses its own; words it does not use
 //!   are skipped; `bestmove 0000` when there is no legal move; what the engine reports while it
-//!   searches comes out as `info` lines, before `bestmove`;
+//!   searches comes out as `info` lines, before `bestmove`; the engine's run flag is `true` when
+//!   it is asked; `stop` when nothing is searching answers an `info string`;
 //! - `setoption` passes a value to the engine only after checking it against the engine's
 //!   settings (name in any case, spaces allowed; a number in range, or true / false), and
-//!   reports anything else with an `info string`;
+//!   reports anything else with an `info string`; `stop_on` is the UCI layer's own setting and
+//!   never reaches the engine;
 //! - spaces, tabs, Windows line endings and empty lines do not matter; unknown commands and words
 //!   are skipped, as the UCI spec asks; `quit` ends the session.
 //!
 //! Every expected position was computed with the board crate and checked with the `chess` crate
 //! before this file was written.
 //!
+//! Stopping a search that runs is tested in `uci_stop_tests.rs`.
+//!
 //! Run only these tests with `cargo test -p uci --test uci_protocol_tests`.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use board::movegen::legal_moves;
@@ -56,6 +61,8 @@ struct Question {
     n: usize,
     /// The limits passed in.
     limits: Option<SearchLimits>,
+    /// The engine's run flag at that moment: `true` lets a search run.
+    running: bool,
 }
 
 /// A test engine that records everything it is asked, and answers with the first `n` legal
@@ -82,7 +89,6 @@ impl Engine for SpyEngine {
 
     /// A handle to its run flag.
     fn run_flag(&self) -> Arc<AtomicBool> {
-        // another handle to the same bool, not a copy
         Arc::clone(&self.run_flag)
     }
 
@@ -139,6 +145,7 @@ impl Engine for SpyEngine {
             repetition: pos.is_threefold_repetition(),
             n,
             limits,
+            running: self.run_flag.load(Ordering::Relaxed),
         });
         for info in &self.reports {
             report(info);
@@ -202,7 +209,8 @@ fn settings_after(commands: &str) -> (Vec<(String, OptionValue)>, Vec<String>) {
 }
 
 // 1. `uci`: the program's name with the engine's, the author, one `option` line per setting of
-//    the engine, then `uciok`, which comes last because the GUI waits for it
+//    the engine, then the UCI layer's own setting `stop_on` (off by default), then `uciok`, which
+//    comes last because the GUI waits for it
 #[test]
 fn uci_gives_names_author_options_and_uciok() {
     let (lines, _) = session("uci");
@@ -214,6 +222,7 @@ fn uci_gives_names_author_options_and_uciok() {
             "option name Hash type spin default 16 min 1 max 1024".to_string(),
             "option name Move Overhead type spin default 10 min 0 max 5000".to_string(),
             "option name Fast type check default false".to_string(),
+            "option name stop_on type check default false".to_string(),
             "uciok".to_string()
         ]
     );
@@ -230,7 +239,8 @@ fn isready_answers_readyok() {
 }
 
 // 3. `go` asks the engine for one move in the current position and answers `bestmove`; before
-//    any `position`, the current position is the start position
+//    any `position`, the current position is the start position; the run flag is `true` when the
+//    engine is asked (the spy's own flag starts at `false`, so the UCI layer set it)
 #[test]
 fn go_asks_for_one_move_and_answers_bestmove() {
     let (lines, questions) = session("go");
@@ -238,6 +248,7 @@ fn go_asks_for_one_move_and_answers_bestmove() {
     assert_eq!(questions.len(), 1);
     assert_eq!(questions[0].fen, START_FEN);
     assert_eq!(questions[0].n, 1);
+    assert!(questions[0].running, "the run flag was false at the search");
 }
 
 // 4. `position startpos`, with and without moves
@@ -375,6 +386,7 @@ fn go_passes_its_limits() {
     let ms = |ms| Some(Duration::from_millis(ms));
     let cases = [
         ("go", None),
+        ("go infinite", None),
         ("go depth 5", only(Some(5), None, None)),
         ("go nodes 1000", only(None, Some(1000), None)),
         ("go movetime 500", only(None, None, ms(500))),
@@ -434,16 +446,17 @@ fn whitespace_and_line_endings_do_not_matter() {
 // 15. unknown commands give no answer, and unknown words before a command are skipped (the UCI
 //     spec's own example: `joho debug on` is `debug on`); a command's arguments are never taken
 //     for a command (`setoption name isready` is about an option called isready); commands with
-//     nothing to do yet give no answer
+//     nothing to do yet give no answer; `stop` when nothing is searching says so
 #[test]
 fn unknown_words_and_commands_are_skipped() {
     assert_eq!(session("hello\nfoo bar\n42").0, Vec::<String>::new());
     assert_eq!(session("joho isready").0, ["readyok"]);
     let (lines, _) = session("setoption name isready value 1");
     assert!(!lines.contains(&"readyok".to_string()), "{lines:?}");
-    for quiet in ["debug on", "register later", "ponderhit", "stop"] {
+    for quiet in ["debug on", "register later", "ponderhit"] {
         assert_eq!(session(quiet).0, Vec::<String>::new(), "{quiet}");
     }
+    assert_eq!(session("stop").0, ["info string no search is running"]);
 }
 
 // 16. `quit` ends the session: nothing after it is answered
@@ -577,4 +590,33 @@ fn runs_an_engine_picked_at_runtime() {
         Some(format!("id name {} (Spy)", uci::NAME).as_str())
     );
     assert_eq!(lines.last().copied(), Some(bestmove_in(START_FEN).as_str()));
+}
+
+// 21. `stop_on` is the UCI layer's own setting: setting it (name and value in any case) is
+//     answered with silence and never reaches the engine, and a value that is neither true nor
+//     false, or none, answers an `info string`
+#[test]
+fn stop_on_is_set_in_the_uci_layer_not_in_the_engine() {
+    for good in [
+        "setoption name stop_on value true",
+        "setoption name stop_on value false",
+        "setoption name STOP_ON value TRUE",
+    ] {
+        let (settings, lines) = settings_after(good);
+        assert!(settings.is_empty(), "{good}: {settings:?}");
+        assert!(lines.is_empty(), "{good}: {lines:?}");
+    }
+    for bad in [
+        "setoption name stop_on",
+        "setoption name stop_on value",
+        "setoption name stop_on value maybe",
+        "setoption name stop_on value 1",
+    ] {
+        let (settings, lines) = settings_after(bad);
+        assert!(settings.is_empty(), "{bad}: {settings:?}");
+        assert!(
+            lines.len() == 1 && lines[0].starts_with("info string"),
+            "{bad}: {lines:?}"
+        );
+    }
 }
