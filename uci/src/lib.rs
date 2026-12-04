@@ -7,11 +7,13 @@
 //! is asked about a position that carries the game's history (repetitions show).
 //!
 //! The parts, each calling only the ones after it:
-//! - `session`: the threads and the main loop, and the commands about a search (`go`, `stop`).
+//! - `session`: the threads and the message loop, and the commands about a search (`go`, `stop`).
 //! - `commands`: the other commands (`uci`, `ucinewgame`, `position`, `setoption`).
-//! - `text`: reading command words into values and writing values as UCI lines.
+//! - `parse`: reading each line the GUI sends, once, into a typed command.
+//! - `text`: writing values as UCI lines.
 
 mod commands;
+mod parse;
 mod session;
 mod text;
 
@@ -37,7 +39,7 @@ pub const AUTHOR: &str = "Binja";
 /// passed as `engine.as_mut()`).
 ///
 /// The input is read on a thread of its own, and every search runs on another: both pass what
-/// they have to the main loop as messages, so the main loop waits for messages, not for the
+/// they have to the message loop as messages, so the message loop waits for messages, not for the
 /// input, and reads a `stop` while a search runs. It is the only one that writes to `output`.
 /// The engine is with the search thread while it searches, and comes back with its answer.
 ///
@@ -51,12 +53,16 @@ pub fn run(
     output: &mut impl Write,
     engine: &mut dyn Engine,
 ) -> io::Result<()> {
+    // the mailbox: the input and search threads put messages in, the message loop takes them out
     let (sender, receiver) = mpsc::channel();
+    // a second sender for the input thread; the session keeps the first for its searches
     let input_sender = sender.clone();
     let mut session = Session::new(output, engine, sender);
     // every thread started in the scope has ended when the scope returns
     thread::scope(|scope| {
+        // input thread: reads the GUI's commands from stdin and sends them to the message loop
         scope.spawn(move || read_input(input, input_sender));
+        // message loop (this thread): takes the messages and answers the GUI on stdout
         session.run(&receiver, scope)
     })
 }

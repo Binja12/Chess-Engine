@@ -1,4 +1,4 @@
-//! The runtime of a UCI session: the input thread, the search thread, and the main loop that
+//! The runtime of a UCI session: the input thread, the search thread, and the message loop that
 //! takes their messages one by one. It knows when things happen (a search runs or not, the
 //! engine is away or back, the input ended) and handles the commands about a search: `go`,
 //! `stop`, and the search's reports and answer. The other commands are in `commands.rs`.
@@ -14,20 +14,22 @@ use board::position::Position;
 use engine_api::{Engine, SearchInfo, SearchLimits};
 
 use crate::commands::start_position;
-use crate::text::{find_command, info_line, parse_limits};
+use crate::parse::{Command, ParseError, parse_command};
+use crate::text::info_line;
 
-/// What reaches the main loop, from the input thread and from the search thread: each variant is
+/// What reaches the message loop, from the input thread and from the search thread: each variant is
 /// named after the thread that sends it. `'engine` is how long the engine is borrowed for: a
 /// finished search hands the engine back in its message.
 pub(crate) enum Message<'engine> {
-    /// Input thread → main loop: a line the GUI sent.
-    InputLine(String),
-    /// Input thread → main loop: the GUI's input ended, or could not be read.
+    /// Input thread → message loop: the command of a line the GUI sent, or what that command is
+    /// missing.
+    InputCommand(Result<Command, ParseError>),
+    /// Input thread → message loop: the GUI's input ended, or could not be read.
     InputEnded(io::Result<()>),
-    /// Search thread → main loop: a report from the running search.
+    /// Search thread → message loop: a report from the running search.
     SearchReport(SearchInfo),
-    /// Search thread → main loop: the search ended; the engine it searched with, and its moves,
-    /// best first.
+    /// Search thread → message loop: the search ended; the engine it searched with, and its
+    /// moves, best first.
     SearchDone(&'engine mut dyn Engine, Vec<Move>),
 }
 
@@ -40,7 +42,7 @@ enum Flow {
     End,
 }
 
-/// What the main loop keeps from one message to the next. `'output` is how long the output is
+/// What the message loop keeps from one message to the next. `'output` is how long the output is
 /// borrowed for, `'engine` the engine.
 pub(crate) struct Session<'output, 'engine, W: Write> {
     /// The engine, or `None` while a search runs: the search thread has it then, and gives it
@@ -49,9 +51,9 @@ pub(crate) struct Session<'output, 'engine, W: Write> {
     /// The game's position, the one the next `go` searches: the start position until a
     /// `position` command sets another. The engine keeps no game: `go` hands it this position.
     pub(crate) position: Position,
-    /// Where the answers go. Only the main loop writes to it.
+    /// Where the answers go. Only the message loop writes to it.
     pub(crate) output: &'output mut W,
-    /// The sending end of the channel to the main loop, for the search threads.
+    /// The sending end of the channel to the message loop, for the search threads.
     sender: Sender<Message<'engine>>,
     /// How the input ended, when it ended during a search: the session ends after the search.
     pending_input_end: Option<io::Result<()>>,
@@ -61,54 +63,60 @@ pub(crate) struct Session<'output, 'engine, W: Write> {
     pub(crate) commands_stop_search: bool,
 }
 
-/// The body of the search thread, one per `go`: engine → channel → main loop. Asks `engine` for
-/// its best move in `position`, sending what the engine reports while it searches to the main
-/// loop, which writes it at once as an `info` line. At the end it sends the moves, and the engine
-/// with them.
+/// The body of the search thread, one per `go`: engine → channel → message loop. Asks `engine`
+/// for its best move in `position`, sending what the engine reports while it searches to the
+/// message loop, which writes it at once as an `info` line. At the end it sends the moves, and
+/// the engine with them.
 fn run_search<'engine>(
     engine: &'engine mut dyn Engine,
     position: Position,
     limits: Option<SearchLimits>,
     sender: Sender<Message<'engine>>,
 ) {
-    // search for the one best move; send each report to the main loop as it comes
+    // search for the one best move; send each report to the message loop as it comes
     let moves = engine.get_moves_with_info(&position, 1, limits, &mut |info| {
-        // if the main loop is gone, nobody is left to tell
+        // if the message loop is gone, nobody is left to tell
+        // the report is only lent to us: the message gets its own copy
         let _ = sender.send(Message::SearchReport(info.clone()));
     });
     // done: send the moves back, and give the engine back with them
     let _ = sender.send(Message::SearchDone(engine, moves));
 }
 
-/// The body of the input thread: GUI → `input` (stdin) → channel → main loop. Sends every line of
-/// `input` to the main loop, then that the input ended, or the error that ended it. It stops
-/// after a `quit` line without reading on, so that the session can end while the input is still
-/// open, and when the main loop is gone.
+/// The body of the input thread: GUI → `input` (stdin) → parse → channel → message loop. Sends
+/// the command of every line of `input` to the message loop (a line without a command is
+/// skipped), then that the input ended, or the error that ended it. It stops after `quit` without
+/// reading on, so that the session can end while the input is still open, and when the message
+/// loop is gone.
 pub(crate) fn read_input(input: impl BufRead, sender: Sender<Message<'_>>) {
-    // wait for the next line from the GUI, like "go depth 5"
+    // wait for the GUI's next line on stdin, like "go depth 5"
     for line in input.lines() {
         let line = match line {
             Ok(line) => line,
             Err(error) => {
-                // couldn't read: tell the main loop and stop reading
+                // couldn't read: tell the message loop and stop reading
                 let _ = sender.send(Message::InputEnded(Err(error)));
                 return;
             }
         };
-        // remember if it's `quit` now, the send below takes the line away
-        let is_quit = find_command(&mut line.split_whitespace()) == Some("quit");
+        // "go depth 5" → Go(depth 5). transpose: Ok(None) (no command) becomes None, skipped
+        let Some(command) = parse_command(&line).transpose() else {
+            continue;
+        };
+        // remember if it's `quit` now, the send below takes the command away
+        let is_quit = matches!(command, Ok(Command::Quit));
 
-        // send the line to the main loop. stop reading if the main loop is gone (send failed),
-        // or after `quit`
-        if sender.send(Message::InputLine(line)).is_err() || is_quit {
+        // send the command to the message loop. stop reading if the message loop is gone (send
+        // failed), or after `quit`
+        if sender.send(Message::InputCommand(command)).is_err() || is_quit {
             return;
         }
     }
-    // the GUI closed the input without `quit`: tell the main loop
+    // the GUI closed the input without `quit`: tell the message loop
     let _ = sender.send(Message::InputEnded(Ok(())));
 }
 
-/// The main loop, and one method per message and per command about a search.
+/// The message loop, and one method per message and per command about a search.
 impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
     /// A new session, at the start position, with the engine idle.
     pub(crate) fn new(
@@ -129,7 +137,7 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         }
     }
 
-    /// Runs the session on the main thread until it is over (`main_loop`), then stops a search
+    /// Runs the session on the main thread until it is over (`message_loop`), then stops a search
     /// that still runs: the scope that `scope` belongs to waits for its threads, so a search left
     /// running would keep it open. `scope` is where `go` starts its search thread.
     pub(crate) fn run<'scope>(
@@ -138,18 +146,19 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         scope: &'scope Scope<'scope, '_>,
     ) -> io::Result<()>
     where
+        // the engine outlives the scope's threads, so a search thread can borrow it
         'engine: 'scope,
     {
-        let result = self.main_loop(receiver, scope);
+        let result = self.message_loop(receiver, scope);
         // session over: stop a search that still runs, or the scope waits for it
         self.run_flag.store(false, Ordering::Relaxed);
         result
     }
 
-    /// The main loop: takes the messages one by one until the session is over, or writing an
+    /// The message loop: takes the messages one by one until the session is over, or writing an
     /// answer fails, flushing what each one wrote. Each message goes to the `on_...` method named
     /// after it.
-    fn main_loop<'scope>(
+    fn message_loop<'scope>(
         &mut self,
         receiver: &Receiver<Message<'engine>>,
         scope: &'scope Scope<'scope, '_>,
@@ -160,7 +169,7 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         // wait for the next message from the input or search thread, and handle it
         for message in receiver {
             let flow = match message {
-                Message::InputLine(line) => self.on_input_line(&line, scope)?,
+                Message::InputCommand(command) => self.on_input_command(command, scope)?,
                 Message::InputEnded(result) => self.on_input_ended(result)?,
                 Message::SearchReport(info) => self.on_search_report(&info)?,
                 Message::SearchDone(engine, moves) => self.on_search_done(engine, moves)?,
@@ -174,32 +183,35 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         Ok(())
     }
 
-    /// A line from the input thread: runs its command. A line without a command does nothing.
-    fn on_input_line<'scope>(
+    /// A command from the input thread: runs it. A command missing an argument it needs is
+    /// reported with an `info string`.
+    fn on_input_command<'scope>(
         &mut self,
-        line: &str,
+        command: Result<Command, ParseError>,
         scope: &'scope Scope<'scope, '_>,
     ) -> io::Result<Flow>
     where
         'engine: 'scope,
     {
-        // "go depth 5" → command "go", words left: "depth 5"
-        let mut words = line.split_whitespace();
-        let Some(command) = find_command(&mut words) else {
-            // no command in the line: ignore it
-            return Ok(Flow::Continue);
+        let command = match command {
+            Ok(command) => command,
+            // e.g. "position" alone: say what is missing
+            Err(error) => {
+                writeln!(self.output, "info string {error}")?;
+                return Ok(Flow::Continue);
+            }
         };
         match command {
-            "uci" => self.uci()?,
-            "isready" => writeln!(self.output, "readyok")?,
-            "ucinewgame" => self.new_game(),
-            "position" => self.set_position(words)?,
-            "setoption" => self.set_option(words)?,
-            "go" => self.go(words, scope),
-            "stop" => self.stop()?,
-            "quit" => return Ok(Flow::End),
+            Command::Uci => self.uci()?,
+            Command::IsReady => writeln!(self.output, "readyok")?,
+            Command::UciNewGame => self.new_game(),
+            Command::Position { start, moves } => self.set_position(start, moves)?,
+            Command::SetOption { name, value } => self.set_option(&name, &value)?,
+            Command::Go(limits) => self.go(limits, scope),
+            Command::Stop => self.stop()?,
+            Command::Quit => return Ok(Flow::End),
             // known, but nothing to do yet
-            _ => {}
+            Command::Ignored => {}
         }
         Ok(Flow::Continue)
     }
@@ -239,20 +251,18 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         }
         // if the input ended during the search, the session ends now
         match self.pending_input_end.take() {
+            // Ok → end now; an error is passed on
             Some(result) => result.map(|()| Flow::End),
             None => Ok(Flow::Continue),
         }
     }
 
-    /// `go [depth N] [nodes N] [movetime MS]`: starts a search of the session's position on a
-    /// thread of its own, which takes the engine with it. The run flag is set first, so the
-    /// search runs. The answer comes later, as messages: see `on_search_report` and
+    /// `go`: starts a search of the session's position within `limits` (`None`: the engine's
+    /// own) on a thread of its own, which takes the engine with it. The run flag is set first, so
+    /// the search runs. The answer comes later, as messages: see `on_search_report` and
     /// `on_search_done`.
-    fn go<'line, 'scope>(
-        &mut self,
-        words: impl Iterator<Item = &'line str>,
-        scope: &'scope Scope<'scope, '_>,
-    ) where
+    fn go<'scope>(&mut self, limits: Option<SearchLimits>, scope: &'scope Scope<'scope, '_>)
+    where
         'engine: 'scope,
     {
         // hand the engine to the search; if a search already has it, do nothing
@@ -261,12 +271,10 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         };
         // the search gets its own copy of the position
         let position = self.position.clone();
-        // "depth 5 movetime 1000" → depth 5, time 1s
-        let limits = parse_limits(words);
         let sender = self.sender.clone();
         // raise the flag before the search starts, so it runs
         self.run_flag.store(true, Ordering::Relaxed);
-        // start the search thread
+        // start the search thread; `move` hands it the engine, position, limits and sender
         scope.spawn(move || run_search(engine, position, limits, sender));
     }
 
