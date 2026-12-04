@@ -1,4 +1,4 @@
-//! # Random engine (CE-9, subtask CE-88)
+//! # Random engine (CE-9, subtask CE-88; its name, reports and run flag: CE-10)
 //!
 //! **What is tested.** `RandomEngine` through the `Engine` trait:
 //! - it answers about the position it is given, whatever it was asked about before (it keeps no
@@ -12,7 +12,11 @@
 //! - the same seed gives the same answers, different seeds different ones, and seed 0 works too;
 //! - any limits, set with `set_limits` or passed to `get_moves`, still give a legal move: the
 //!   default limits, no limits at all, and ones that leave no depth, nodes or time;
-//! - `get_eval` is 0 for every position.
+//! - `get_eval` is 0 for every position;
+//! - it is called `Random`, offers no settings, and reports once per search (depth 1, score 0,
+//!   the legal moves as nodes, the move it plays as the line), nothing when it plays nothing;
+//! - its run flag is one bool, whoever asks for it; with the flag at `false` (a stopped search)
+//!   it still answers with a legal move, and it never changes the flag itself.
 //!
 //! An engine answering about the wrong position is caught by asking it many times: sooner or
 //! later it answers with a move that is illegal in the right one.
@@ -25,12 +29,14 @@
 //! Run only these tests with `cargo test -p engine-random --test random_engine_tests`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use board::movegen::legal_moves;
 use board::moves::Move;
 use board::position::{Position, START_FEN};
-use engine_api::{Engine, SearchLimits};
+use engine_api::{Engine, Score, SearchInfo, SearchLimits};
 use engine_random::RandomEngine;
 
 /// How many times a test asks about one position.
@@ -359,5 +365,84 @@ fn evaluates_every_position_as_0() {
         ("stalemate", parse(STALEMATE)),
     ] {
         assert_eq!(engine.get_eval(&pos), 0, "{context}");
+    }
+}
+
+// 13. the random engine is called `Random` and offers no settings
+#[test]
+fn is_called_random_and_offers_no_settings() {
+    let engine = RandomEngine::new(13);
+    assert_eq!(engine.name(), "Random");
+    assert!(engine.options().is_empty());
+}
+
+// 14. it reports once per search: depth 1 (it looks one move ahead), score 0 (it has no idea who
+//     is better), every legal move as a node, and the move it plays first as the line; nothing
+//     when there is no legal move, or when no move is asked for
+#[test]
+fn reports_once_per_search() {
+    let mut engine = RandomEngine::new(14);
+    let mut reports = Vec::new();
+    for (fen, legal_count) in [(START_FEN, 20), (KIWIPETE, 48)] {
+        for n in [1, 3] {
+            reports.clear();
+            let moves = engine
+                .get_moves_with_info(&parse(fen), n, None, &mut |info| reports.push(info.clone()));
+            let expected = SearchInfo {
+                depth: 1,
+                score: Score::Centipawns(0),
+                nodes: legal_count,
+                pv: vec![moves[0]],
+            };
+            assert_eq!(reports, [expected], "{fen}, {n} asked");
+        }
+    }
+    for (context, pos, n) in [
+        ("fool's mate", play(&FOOLS_MATE), 1),
+        ("0 asked", parse(START_FEN), 0),
+    ] {
+        reports.clear();
+        engine.get_moves_with_info(&pos, n, None, &mut |info| reports.push(info.clone()));
+        assert!(reports.is_empty(), "{context}: {reports:?}");
+    }
+}
+
+// 15. the run flag is one bool: every handle the engine gives out is the same one, so what the
+//     caller writes through its handle is what the engine reads
+#[test]
+fn every_run_flag_handle_is_the_same_bool() {
+    let engine = RandomEngine::new(15);
+    let first = engine.run_flag();
+    let second = engine.run_flag();
+    // the very same bool, not just the same value
+    assert!(Arc::ptr_eq(&first, &second));
+    for value in [true, false, true] {
+        first.store(value, Ordering::Relaxed);
+        assert_eq!(second.load(Ordering::Relaxed), value);
+        assert_eq!(engine.run_flag().load(Ordering::Relaxed), value);
+    }
+}
+
+// 16. a stopped search still answers: with the run flag at `false` the engine gives a legal move
+//     (a UCI engine must answer every `go` with a move), and none only when there is none; the
+//     flag is the caller's to write, so the engine leaves it as it found it
+#[test]
+fn a_stopped_search_still_gives_a_legal_move() {
+    let kiwipete = parse(KIWIPETE);
+    let mated = play(&FOOLS_MATE);
+    let mut engine = RandomEngine::new(16);
+    let flag = engine.run_flag();
+    for running in [false, true] {
+        flag.store(running, Ordering::Relaxed);
+        for _ in 0..ASKS {
+            let answer = engine.get_moves(&kiwipete, 1, None);
+            assert_one_legal_move(&answer, &kiwipete, &format!("run flag {running}"));
+        }
+        assert!(engine.get_moves(&mated, 1, None).is_empty());
+        assert_eq!(
+            flag.load(Ordering::Relaxed),
+            running,
+            "the engine wrote the flag"
+        );
     }
 }

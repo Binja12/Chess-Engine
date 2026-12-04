@@ -96,8 +96,9 @@ Done when: `Engine` trait exists; a random-move engine implements it; a test pla
 **CE-10 UCI binary** (3)
 Done when: Cute Chess GUI can load the binary and play a full game; `uci`, `isready`, `ucinewgame`, `position`, `go` (depth/movetime/wtime/btime), `stop`, `quit` handled; `stop` interrupts a running search.
 - stdin/stdout loop and command parsing
-- Search on a worker thread with a stop flag
+- Search on a worker thread with a stop flag: `Engine::run_flag()` hands out the engine's run flag (true = keep searching), the UCI loop sets it before a search and clears it on `stop`; a stopped search answers with its best moves so far. A thread reads stdin and the search thread reports, both into one channel; the main loop is the only writer. Commands during a search: `isready` is answered, `quit` stops the search and exits, the others are dropped with an `info string`, or stop the search and then run when the UCI option `stop_search_flag` is on (default off). `stop` with no search answers `info string no search is running`. No `go infinite` (it is a plain `go`), and the clock times stay read but unused: the engine searches with its configured limits — *decided 2026-09-30*
 - `info` lines (depth, score, nodes, pv)
+- Engine trait for the other UCI commands: `name()` (id name), `options()` / `set_option()` (setoption), `new_game()` (ucinewgame); the binary runs the engine named on its command line (`uci random`) — *added 2026-09-30, no Jira subtask yet*
 - Manual GUI test documented in README
 
 **CE-11 Lichess bot online** (1)

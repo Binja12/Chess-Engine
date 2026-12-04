@@ -35,11 +35,11 @@ chess-engine/
 ├── Cargo.toml                 workspace
 ├── crates/
 │   ├── board/                 own bitboards: Position, Move, attack tables (magic bitboards), legal move gen, make/unmake, FEN, Zobrist hash, perft, game-over rules (mate, stalemate, 50-move, threefold, insufficient material)
-│   ├── engine-api/            trait Engine { set_limits(limits), get_moves(pos, n, limits), get_eval(pos) }: the caller holds the position; stopping a running search is decided in CE-10
+│   ├── engine-api/            trait Engine { name, run_flag, options / set_option, new_game, set_limits(limits), get_moves(pos, n, limits) and get_moves_with_info (reports what the search found, for UCI info lines), get_eval(pos) }: the caller holds the position, and stops a search through the engine's run flag (a shared bool: the caller writes it, the search reads it and returns its best moves so far)
 │   ├── engine-random/         random legal moves: the first engine, proves the pipeline (UCI, Lichess), plays the self-play test
 │   ├── engine-ab/             Engine A: alpha-beta search + hand-written evaluation + A* mate finder
 │   ├── engine-nn/             Engine B: neural-net evaluation (Rust inference), reuses engine-ab search
-│   ├── uci/                   binary: wraps any Engine in the UCI protocol (stdin/stdout)
+│   ├── uci/                   library + binary: run(input, output, engine) speaks UCI for any Engine, holding the game's position; the search runs on its own thread so `stop` is read while it runs (option `stop_search_flag`: whether other commands stop a running search or are dropped); the binary runs the engine named on its command line (`uci random`) on stdin/stdout
 │   ├── arena/                 top level: CLI (play, analyze, bestmoves N, tournament, elo), game runner
 │   └── selfplay/              parallel self-play game generator, writes training data
 ├── training/                  Python + PyTorch: train value net from self-play data, export weights
@@ -161,3 +161,12 @@ This plan fixes only stable things: phases, crate interfaces, the protocol, and 
 2. ~~Move generation~~ Decided: written from scratch with bitboards (Phase 1).
 3. UI: none / terminal / web. Recommended: decide after Phase 4.
 4. Hardware: CPU core count and whether a GPU is available (affects how much self-play and training is feasible).
+
+## 9. Future ideas (docs only, not scheduled)
+
+Ideas to remember for later. Not part of any phase yet, no Jira stories, no implementation. Recorded as the user stated them; design is decided when (and if) one is picked up.
+
+1. **SDLC loop for improving the initial heuristic.** A repeatable development cycle for the hand-written evaluation/heuristic, with its own tests, and comparison by Elo against my other engines and against engines by others. Builds on the Phase 6 Elo pipeline.
+2. **Neural network that predicts backwards from final game states.** Learn starting from finished positions, in the spirit of the complete 7-piece endgame tablebase, and work backwards from there.
+3. **Neural network on the evaluation, improved one move at a time.** Also learns from how the game ended, but only the starting position is learned from that result, not each position along the way.
+4. **System that learns all of a game's moves from its final result.** Each time, every move of the game is learned according to how the game ended.

@@ -2,6 +2,8 @@
 //! every engine implements [`Engine`], so the code above it drives any engine the same way,
 //! without knowing which one it is.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use board::moves::Move;
@@ -40,11 +42,99 @@ impl Default for SearchLimits {
     }
 }
 
+/// How good a position is for the side to move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Score {
+    /// In centipawns: +100 means the side to move is about a pawn better (UCI `score cp`).
+    Centipawns(i32),
+    /// A forced mate in this many moves (not half-moves): positive when the side to move gives
+    /// it, negative when it gets mated (UCI `score mate`).
+    Mate(i32),
+}
+
+/// What a search has found so far. An engine reports it while it searches, e.g. each time it
+/// finishes a depth; the UCI binary prints each report as an `info` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchInfo {
+    /// How many half-moves ahead it has searched.
+    pub depth: u32,
+    /// How good the position is for the side to move, as far as it has looked.
+    pub score: Score,
+    /// How many positions it has looked at so far.
+    pub nodes: u64,
+    /// The line it expects (the principal variation): its best move, then the best replies.
+    pub pv: Vec<Move>,
+}
+
+/// A setting an engine offers, such as the size of its hash table. The UCI binary announces it
+/// after `uci` as an `option` line, and passes the values a GUI sets for it to `set_option`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineOption {
+    /// Its name, e.g. `Hash`; it may contain spaces.
+    pub name: String,
+    /// The values it takes, and its default.
+    pub kind: OptionKind,
+}
+
+/// The values an option takes (the UCI option types used so far).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionKind {
+    /// A whole number from `min` to `max` (UCI `type spin`), e.g. a hash size in MB.
+    Spin { default: i64, min: i64, max: i64 },
+    /// On or off (UCI `type check`).
+    Check { default: bool },
+}
+
+/// A value for an option: a number for a `Spin` option, on or off for a `Check` one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionValue {
+    /// A number, inside the option's range.
+    Spin(i64),
+    /// On (`true`) or off.
+    Check(bool),
+}
+
 /// A chess engine: asked about a position, it answers with its best moves or its evaluation.
 /// It does not keep the game: whoever drives it holds the position and passes it in every time.
 /// A position reached by playing the game's moves carries their history, so the engine can see
 /// repetitions.
-pub trait Engine {
+///
+/// An engine writes `name`, `run_flag`, `set_limits`, `get_moves_with_info` and `get_eval`. The
+/// other methods come with the trait: `get_moves` is `get_moves_with_info` without the reports,
+/// and an engine without settings or memory between games keeps the do-nothing `options`,
+/// `set_option` and `new_game`.
+///
+/// Every engine is `Send`: whoever drives it may run its search on another thread, to stay free
+/// for a `stop` while it searches.
+pub trait Engine: Send {
+    /// The engine's name, e.g. `Random`, for UCI `id name`.
+    fn name(&self) -> &str;
+
+    /// A handle to the engine's run flag, the one bool its searches watch: `true` means keep
+    /// searching, `false` means return now. Every call gives a handle to the same bool, so the
+    /// caller keeps one and can stop a search that runs on another thread, where the engine
+    /// itself is out of reach.
+    ///
+    /// The caller writes the flag and the engine only reads it: the caller sets it to `true`
+    /// before a search and to `false` to stop one.
+    fn run_flag(&self) -> Arc<AtomicBool>;
+
+    /// The settings this engine offers. None, unless an engine has its own.
+    fn options(&self) -> Vec<EngineOption> {
+        Vec::new()
+    }
+
+    /// Changes the setting called `name` (one from `options`) to `value`. Whoever calls it checks
+    /// the name and the value against `options` first (the UCI binary does), so an engine only
+    /// gets its own settings, with values in their range. Does nothing, unless an engine has
+    /// settings.
+    fn set_option(&mut self, _name: &str, _value: OptionValue) {}
+
+    /// Forgets what the engine learned from the game so far (UCI `ucinewgame`): the next position
+    /// may come from another game. Does nothing, unless an engine keeps something between
+    /// searches.
+    fn new_game(&mut self) {}
+
     /// Sets the limits `get_moves` searches with when it is given none of its own. Until this is
     /// called, the engine uses the default limits (`SearchLimits::default()`: 1 second per move).
     fn set_limits(&mut self, limits: SearchLimits);
@@ -54,7 +144,26 @@ pub trait Engine {
     /// repetition, insufficient material) still gets moves: ending the game is up to whoever
     /// runs the engine. `limits` bounds this search only; `None` searches with the limits from
     /// `set_limits`, or the default limits if it was never called.
-    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move>;
+    ///
+    /// This is `get_moves_with_info` with the reports thrown away.
+    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move> {
+        self.get_moves_with_info(pos, n, limits, &mut |_| {})
+    }
+
+    /// `get_moves`, reporting what the search has found so far to `report` while it searches
+    /// (e.g. once per finished depth). The last report describes the answer: its line starts with
+    /// the best move.
+    ///
+    /// The search returns as soon as it sees the run flag (`run_flag`) at `false`, also when it
+    /// was `false` from the start. A stopped search answers like a finished one, with its best
+    /// moves so far: never an empty list when `pos` has a legal move.
+    fn get_moves_with_info(
+        &mut self,
+        pos: &Position,
+        n: usize,
+        limits: Option<SearchLimits>,
+        report: &mut dyn FnMut(&SearchInfo),
+    ) -> Vec<Move>;
 
     /// The engine's evaluation of `pos` in centipawns, from the side to move's point of view:
     /// +100 means the side to move is about a pawn better.
