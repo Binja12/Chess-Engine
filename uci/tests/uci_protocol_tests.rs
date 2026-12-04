@@ -3,7 +3,7 @@
 //! **What is tested.** `uci::run`, fed commands as text the way a GUI sends them, with a spy
 //! engine that records what it is asked:
 //! - `uci` answers with the program's and the engine's name, the author, the engine's settings
-//!   and the UCI layer's own `stop_on` as `option` lines, then `uciok`; `isready` answers
+//!   and the UCI layer's own `stop_search_flag` as `option` lines, then `uciok`; `isready` answers
 //!   `readyok`;
 //! - `position startpos` and `position fen` (6 or 4 fields), with or without `moves`, give the
 //!   engine exactly that position, special moves included (castling, en passant, promotion,
@@ -19,8 +19,8 @@
 //!   it is asked; `stop` when nothing is searching answers an `info string`;
 //! - `setoption` passes a value to the engine only after checking it against the engine's
 //!   settings (name in any case, spaces allowed; a number in range, or true / false), and
-//!   reports anything else with an `info string`; `stop_on` is the UCI layer's own setting and
-//!   never reaches the engine;
+//!   reports anything else with an `info string`; `stop_search_flag` is the UCI layer's own setting
+//!   and never reaches the engine;
 //! - spaces, tabs, Windows line endings and empty lines do not matter; unknown commands and words
 //!   are skipped, as the UCI spec asks; `quit` ends the session.
 //!
@@ -89,6 +89,7 @@ impl Engine for SpyEngine {
 
     /// A handle to its run flag.
     fn run_flag(&self) -> Arc<AtomicBool> {
+        // another handle to the same bool, not a copy
         Arc::clone(&self.run_flag)
     }
 
@@ -209,8 +210,8 @@ fn settings_after(commands: &str) -> (Vec<(String, OptionValue)>, Vec<String>) {
 }
 
 // 1. `uci`: the program's name with the engine's, the author, one `option` line per setting of
-//    the engine, then the UCI layer's own setting `stop_on` (off by default), then `uciok`, which
-//    comes last because the GUI waits for it
+//    the engine, then the UCI layer's own setting `stop_search_flag` (off by default), then
+//    `uciok`, which comes last because the GUI waits for it
 #[test]
 fn uci_gives_names_author_options_and_uciok() {
     let (lines, _) = session("uci");
@@ -222,7 +223,7 @@ fn uci_gives_names_author_options_and_uciok() {
             "option name Hash type spin default 16 min 1 max 1024".to_string(),
             "option name Move Overhead type spin default 10 min 0 max 5000".to_string(),
             "option name Fast type check default false".to_string(),
-            "option name stop_on type check default false".to_string(),
+            "option name stop_search_flag type check default false".to_string(),
             "uciok".to_string()
         ]
     );
@@ -592,25 +593,25 @@ fn runs_an_engine_picked_at_runtime() {
     assert_eq!(lines.last().copied(), Some(bestmove_in(START_FEN).as_str()));
 }
 
-// 21. `stop_on` is the UCI layer's own setting: setting it (name and value in any case) is
+// 21. `stop_search_flag` is the UCI layer's own setting: setting it (name and value in any case) is
 //     answered with silence and never reaches the engine, and a value that is neither true nor
 //     false, or none, answers an `info string`
 #[test]
-fn stop_on_is_set_in_the_uci_layer_not_in_the_engine() {
+fn stop_search_flag_is_set_in_the_uci_layer_not_in_the_engine() {
     for good in [
-        "setoption name stop_on value true",
-        "setoption name stop_on value false",
-        "setoption name STOP_ON value TRUE",
+        "setoption name stop_search_flag value true",
+        "setoption name stop_search_flag value false",
+        "setoption name STOP_SEARCH_FLAG value TRUE",
     ] {
         let (settings, lines) = settings_after(good);
         assert!(settings.is_empty(), "{good}: {settings:?}");
         assert!(lines.is_empty(), "{good}: {lines:?}");
     }
     for bad in [
-        "setoption name stop_on",
-        "setoption name stop_on value",
-        "setoption name stop_on value maybe",
-        "setoption name stop_on value 1",
+        "setoption name stop_search_flag",
+        "setoption name stop_search_flag value",
+        "setoption name stop_search_flag value maybe",
+        "setoption name stop_search_flag value 1",
     ] {
         let (settings, lines) = settings_after(bad);
         assert!(settings.is_empty(), "{bad}: {settings:?}");

@@ -27,7 +27,7 @@ pub const AUTHOR: &str = "Binja";
 
 /// The UCI layer's own setting, announced after the engine's: whether a command that arrives
 /// during a search stops it and then runs (on), or is dropped (off, the default).
-const STOP_ON: &str = "stop_on";
+const STOP_SEARCH_FLAG: &str = "stop_search_flag";
 
 /// Every command a GUI can send (the UCI spec). A line's command is its first word from this
 /// list: the words before it are skipped, as the spec asks, and the words after it are its
@@ -51,8 +51,8 @@ struct Session {
     /// The game's position, the one the next `go` searches: the start position until a
     /// `position` command sets another. The engine keeps no game: `go` hands it this position.
     position: Position,
-    /// The `stop_on` setting: off until `setoption` turns it on.
-    stop_on: bool,
+    /// The `stop_search_flag` setting: off until `setoption` turns it on.
+    stop_search_flag: bool,
 }
 
 /// What reaches the main loop.
@@ -73,7 +73,7 @@ enum Message {
 /// message: the main loop waits for messages, not for the input, so that other threads can reach
 /// it too. It is the only one that writes to `output`.
 ///
-/// Answered: `uci` (with the engine's settings and `stop_on`), `isready`, `ucinewgame`,
+/// Answered: `uci` (with the engine's settings and `stop_search_flag`), `isready`, `ucinewgame`,
 /// `position`, `setoption`, `go` (depth, nodes, movetime; with the engine's reports as `info`
 /// lines), `stop` (no search is running) and `quit`. Unknown commands, and the ones with nothing
 /// to do yet (`debug`, `register`, `ponderhit`), get no answer.
@@ -103,7 +103,7 @@ pub fn run(
                     for option in engine.options() {
                         writeln!(output, "{}", option_line(&option))?;
                     }
-                    writeln!(output, "{}", option_line(&stop_on_option()))?;
+                    writeln!(output, "{}", option_line(&stop_search_flag_option()))?;
                     writeln!(output, "uciok")?;
                 }
                 "isready" => writeln!(output, "readyok")?,
@@ -155,7 +155,7 @@ impl Session {
     fn new() -> Session {
         Session {
             position: start_position(),
-            stop_on: false,
+            stop_search_flag: false,
         }
     }
 
@@ -246,9 +246,9 @@ impl Session {
         }
     }
 
-    /// `setoption name <name> [value <value>]`: `stop_on` is the UCI layer's own setting and is
-    /// kept here; any other setting is checked against the engine's `options`, then passed to
-    /// the engine's `set_option` under the engine's own spelling of the name. Names may contain
+    /// `setoption name <name> [value <value>]`: `stop_search_flag` is the UCI layer's own setting
+    /// and is kept here; any other setting is checked against the engine's `options`, then passed
+    /// to the engine's `set_option` under the engine's own spelling of the name. Names may contain
     /// spaces and are matched in any case, as the UCI spec asks. An unknown name, or a value that
     /// does not fit the setting, changes nothing and is reported with an `info string`.
     fn set_option<'a>(
@@ -267,7 +267,7 @@ impl Session {
             .collect::<Vec<_>>()
             .join(" ");
         let value = words.collect::<Vec<_>>().join(" ");
-        let own = stop_on_option();
+        let own = stop_search_flag_option();
         let options = engine.options();
         let is_own = own.name.eq_ignore_ascii_case(&name);
         let option = if is_own {
@@ -283,7 +283,7 @@ impl Session {
         };
         match option_value(&option.kind, &value) {
             Some(OptionValue::Check(on)) if is_own => {
-                self.stop_on = on;
+                self.stop_search_flag = on;
                 Ok(())
             }
             Some(value) => {
@@ -299,10 +299,10 @@ impl Session {
     }
 }
 
-/// The UCI layer's own setting `stop_on`, as an option: on or off, off by default.
-fn stop_on_option() -> EngineOption {
+/// The UCI layer's own setting `stop_search_flag`, as an option: on or off, off by default.
+fn stop_search_flag_option() -> EngineOption {
     EngineOption {
-        name: STOP_ON.to_string(),
+        name: STOP_SEARCH_FLAG.to_string(),
         kind: OptionKind::Check { default: false },
     }
 }
