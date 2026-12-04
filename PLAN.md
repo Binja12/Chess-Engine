@@ -161,3 +161,12 @@ This plan fixes only stable things: phases, crate interfaces, the protocol, and 
 2. ~~Move generation~~ Decided: written from scratch with bitboards (Phase 1).
 3. UI: none / terminal / web. Recommended: decide after Phase 4.
 4. Hardware: CPU core count and whether a GPU is available (affects how much self-play and training is feasible).
+
+## 9. Future ideas (docs only, not scheduled)
+
+Ideas to remember for later. Not part of any phase yet, no Jira stories, no implementation. Recorded as the user stated them; design is decided when (and if) one is picked up.
+
+1. **SDLC loop for improving the initial heuristic.** A repeatable development cycle for the hand-written evaluation/heuristic, with its own tests, and comparison by Elo against my other engines and against engines by others. Builds on the Phase 6 Elo pipeline.
+2. **Neural network that predicts backwards from final game states.** Learn starting from finished positions, in the spirit of the complete 7-piece endgame tablebase, and work backwards from there.
+3. **Neural network on the evaluation, improved one move at a time.** Also learns from how the game ended, but only the starting position is learned from that result, not each position along the way.
+4. **System that learns all of a game's moves from its final result.** Each time, every move of the game is learned according to how the game ended.
