@@ -2,6 +2,8 @@
 //! every engine implements [`Engine`], so the code above it drives any engine the same way,
 //! without knowing which one it is.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use board::moves::Move;
@@ -97,13 +99,25 @@ pub enum OptionValue {
 /// A position reached by playing the game's moves carries their history, so the engine can see
 /// repetitions.
 ///
-/// An engine writes `name`, `set_limits`, `get_moves_with_info` and `get_eval`. The other
-/// methods come with the trait: `get_moves` is `get_moves_with_info` without the reports, and an
-/// engine without settings or memory between games keeps the do-nothing `options`,
+/// An engine writes `name`, `run_flag`, `set_limits`, `get_moves_with_info` and `get_eval`. The
+/// other methods come with the trait: `get_moves` is `get_moves_with_info` without the reports,
+/// and an engine without settings or memory between games keeps the do-nothing `options`,
 /// `set_option` and `new_game`.
-pub trait Engine {
+///
+/// Every engine is `Send`: whoever drives it may run its search on another thread, to stay free
+/// for a `stop` while it searches.
+pub trait Engine: Send {
     /// The engine's name, e.g. `Random`, for UCI `id name`.
     fn name(&self) -> &str;
+
+    /// A handle to the engine's run flag, the one bool its searches watch: `true` means keep
+    /// searching, `false` means return now. Every call gives a handle to the same bool, so the
+    /// caller keeps one and can stop a search that runs on another thread, where the engine
+    /// itself is out of reach.
+    ///
+    /// The caller writes the flag and the engine only reads it: the caller sets it to `true`
+    /// before a search and to `false` to stop one.
+    fn run_flag(&self) -> Arc<AtomicBool>;
 
     /// The settings this engine offers. None, unless an engine has its own.
     fn options(&self) -> Vec<EngineOption> {
@@ -139,6 +153,10 @@ pub trait Engine {
     /// `get_moves`, reporting what the search has found so far to `report` while it searches
     /// (e.g. once per finished depth). The last report describes the answer: its line starts with
     /// the best move.
+    ///
+    /// The search returns as soon as it sees the run flag (`run_flag`) at `false`, also when it
+    /// was `false` from the start. A stopped search answers like a finished one, with its best
+    /// moves so far: never an empty list when `pos` has a legal move.
     fn get_moves_with_info(
         &mut self,
         pos: &Position,

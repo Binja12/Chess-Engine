@@ -5,6 +5,9 @@
 // the seeded random number generator and the random pick, in rng.rs
 mod rng;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use board::position::Position;
 use board::{movegen::legal_moves, moves::Move};
 use engine_api::{Engine, Score, SearchInfo, SearchLimits};
@@ -17,6 +20,7 @@ pub struct RandomEngine {
     rng: Rng,
     /// The limits from `set_limits`, the default ones until it is called.
     limits: SearchLimits,
+    run_flag: Arc<AtomicBool>,
 }
 
 impl RandomEngine {
@@ -26,6 +30,8 @@ impl RandomEngine {
         RandomEngine {
             rng: Rng::new(seed),
             limits: SearchLimits::default(),
+            // not searching until the caller raises it
+            run_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -34,6 +40,13 @@ impl Engine for RandomEngine {
     /// `Random`.
     fn name(&self) -> &str {
         "Random"
+    }
+
+    /// A handle to the engine's run flag. Picking a move takes no time, so the engine never has
+    /// to look at it.
+    fn run_flag(&self) -> Arc<AtomicBool> {
+        // another handle to the same bool, not a copy
+        Arc::clone(&self.run_flag)
     }
 
     /// Keeps `limits` for the searches that get none of their own.

@@ -26,6 +26,8 @@
 //!
 //! Run only these tests with `cargo test -p uci --test uci_protocol_tests`.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use board::movegen::legal_moves;
@@ -68,12 +70,20 @@ struct SpyEngine {
     settings: Vec<(String, OptionValue)>,
     /// How many times `new_game` was called.
     new_games: usize,
+    /// The run flag it hands out: `false` until somebody sets it.
+    run_flag: Arc<AtomicBool>,
 }
 
 impl Engine for SpyEngine {
     /// `Spy`.
     fn name(&self) -> &str {
         "Spy"
+    }
+
+    /// A handle to its run flag.
+    fn run_flag(&self) -> Arc<AtomicBool> {
+        // another handle to the same bool, not a copy
+        Arc::clone(&self.run_flag)
     }
 
     /// Two number settings, one of them with a space in its name, and an on/off one.
