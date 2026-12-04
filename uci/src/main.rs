@@ -10,6 +10,7 @@ use engine_api::Engine;
 use engine_random::RandomEngine;
 
 /// A function that makes a new engine.
+// a plain function pointer: calling it builds the engine
 type MakeEngine = fn() -> Box<dyn Engine>;
 
 /// The engines this binary can run: the name each one is called by on the command line, and the
@@ -23,12 +24,15 @@ const DEFAULT_ENGINE: &str = "random";
 /// `quit` or the end of the input. An unknown name, or more than one argument, only prints on
 /// stderr what the binary accepts, and exits with code 2.
 fn main() -> ExitCode {
+    // the first arg is the program's own path, skip it
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // no name, one name, or too many
     let name = match args.as_slice() {
         [] => DEFAULT_ENGINE,
         [name] => name.as_str(),
         _ => return usage("more than one argument"),
     };
+    // unknown name: print the usage and exit
     let Some(mut engine) = engine_named(name) else {
         return usage(&format!("there is no engine called {name:?}"));
     };
@@ -36,6 +40,7 @@ fn main() -> ExitCode {
         // not `stdin().lock()`: a lock cannot move to the thread that reads the input
         BufReader::new(io::stdin()),
         &mut io::stdout().lock(),
+        // lend the boxed engine as a plain &mut dyn Engine
         engine.as_mut(),
     ) {
         Ok(()) => ExitCode::SUCCESS,
@@ -51,6 +56,7 @@ fn engine_named(name: &str) -> Option<Box<dyn Engine>> {
     ENGINES
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        // found it: call its maker
         .map(|(_, make)| make())
 }
 
@@ -62,6 +68,7 @@ fn random_engine() -> Box<dyn Engine> {
 /// The nanoseconds since 1970, or 0 if the clock is set before that: a seed that differs from
 /// run to run.
 fn clock_seed() -> u64 {
+    // clock before 1970 → 0, otherwise the nanoseconds cut to 64 bits
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as u64)
