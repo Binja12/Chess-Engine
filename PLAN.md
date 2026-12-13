@@ -39,7 +39,7 @@ chess-engine/
 │   ├── engine-random/         random legal moves: the first engine, proves the pipeline (UCI, Lichess), plays the self-play test
 │   ├── engine-ab/             Engine A: alpha-beta search + hand-written evaluation + A* mate finder
 │   ├── engine-nn/             Engine B: neural-net evaluation (Rust inference), reuses engine-ab search
-│   ├── uci/                   library + binary: run(input, output, engine) speaks UCI for any Engine, holding the game's position; the search runs on its own thread so `stop` is read while it runs (option `stop_search_flag`: whether other commands stop a running search or are dropped); the binary runs the engine named on its command line (`uci random`) on stdin/stdout
+│   ├── uci/                   library + binary: run(input, output, engine) speaks UCI for any Engine, holding the game's position; the search runs on its own thread so `stop` is read while it runs (other commands wait for the running search and run after its `bestmove`; option `stop_search_flag`: they stop it first); the binary runs the engine named on its command line (`uci random`) on stdin/stdout
 │   ├── arena/                 top level: CLI (play, analyze, bestmoves N, tournament, elo), game runner
 │   └── selfplay/              parallel self-play game generator, writes training data
 ├── training/                  Python + PyTorch: train value net from self-play data, export weights

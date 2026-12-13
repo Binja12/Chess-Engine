@@ -4,7 +4,7 @@
 use engine_api::{EngineOption, OptionKind, Score, SearchInfo};
 
 /// The UCI layer's own setting, announced after the engine's: whether a command that arrives
-/// during a search stops it and then runs (on), or is dropped (off, the default).
+/// during a search stops it and then runs (on), or waits for the search to end (off, the default).
 const STOP_SEARCH_FLAG: &str = "stop_search_flag";
 
 /// The UCI layer's own setting `stop_search_flag`, as an option: on or off, off by default.

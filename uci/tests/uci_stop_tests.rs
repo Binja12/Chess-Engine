@@ -1,21 +1,27 @@
 //! # Stopping a search (CE-10, subtask CE-92)
 //!
 //! **What is tested.** `uci::run` with a slow engine, one that searches until its run flag goes
-//! to `false` (or until the time limit it was given), talked to one command at a time while it
-//! searches: the test sends a line, waits for an answer, sends the next.
+//! to `false` (or until the time limit it was given), talked to while it searches: mostly one
+//! command at a time (send a line, wait for an answer, send the next), sometimes a few lines back
+//! to back, as a fast GUI sends them.
 //! - a search runs while the loop keeps reading: its `info` line comes out before anything
-//!   stops it, and `isready` is answered `readyok` during it, without stopping it;
+//!   stops it, and `isready` is answered `readyok` during it at once, without stopping it, also
+//!   while commands wait;
 //! - `stop` ends the search, which answers `bestmove` with a legal move, once; the next `go`
 //!   searches again (the run flag is set back); a second `stop` gives no second `bestmove`;
 //! - with `stop_search_flag` off (the default), `position`, `go`, `ucinewgame` and `setoption` that
-//!   arrive during a search are dropped with an `info string`: the search goes on and neither the
-//!   position nor the engine changes;
-//! - with `stop_search_flag` on, such a command stops the search, which answers `bestmove`, and
-//!   then the command runs;
+//!   arrive during a search get no answer and do not stop it: they wait in a queue and run in
+//!   order right after the search's `bestmove` (after `stop`, or after the search's own limit);
+//! - with `stop_search_flag` on, such a command first stops the search, which answers `bestmove`,
+//!   and then the command runs;
+//! - while a search is stopping, more such commands join the queue, whatever `stop_search_flag` is;
+//! - a queued command runs as if it had just arrived: a queued `go` starts a new search, and the
+//!   queued commands after it wait for that search too;
 //! - `quit` during a search stops it, the search answers `bestmove`, and `run` returns, whatever
-//!   `stop_search_flag` is, and without waiting for the input to end;
+//!   `stop_search_flag` is, and without waiting for the input to end; commands still waiting are
+//!   thrown away;
 //! - when the input ends during a search, the search runs to its own limit and answers
-//!   `bestmove` before `run` returns;
+//!   `bestmove`, the queue still runs (a queued `go` still searches), and then `run` returns;
 //! - once a search has ended by itself, nothing is blocked any more, and `stop` answers that no
 //!   search is running.
 //!
@@ -338,6 +344,13 @@ impl Live {
         self.read_until(SEARCHING);
     }
 
+    /// Sends `isready` and returns the lines up to its `readyok`: an answer given at once to a
+    /// command sent before it is among them.
+    fn sync(&mut self) -> Vec<String> {
+        self.send("isready");
+        self.read_until("readyok")
+    }
+
     /// Closes the input, as a GUI that goes away does.
     fn close_input(&mut self) {
         // dropping the sender ends the input
@@ -452,37 +465,45 @@ fn a_second_stop_gives_no_second_bestmove() {
     assert_eq!(bestmoves(&lines), 1, "{lines:?}");
 }
 
-// 5. with `stop_search_flag` off (the default), a command that arrives during a search is dropped
-//    with an `info string` and the search goes on: `position` does not change the position, a
-//    second `go` starts nothing, `ucinewgame` and `setoption` do not reach the engine; they are not
-//    run later either
+// 5. with `stop_search_flag` off (the default), commands that arrive during a search get no answer
+//    and the search goes on; after its `bestmove` they run in order: the queued `go` searches the
+//    queued position, and the `ucinewgame` and `setoption` after it wait for that second search
+//    and reach the engine once it ends
 #[test]
-fn stop_search_flag_off_drops_commands_during_a_search() {
+fn stop_search_flag_off_queues_commands_until_the_search_ends() {
     let mut live = Live::start(false);
     live.go("");
-    for blocked in [
+    for queued in [
         "position startpos moves e2e4",
         "go",
         "ucinewgame",
         "setoption name Hash value 64",
     ] {
-        live.send(blocked);
-        let answer = live.read_until("info string");
-        assert_eq!(bestmoves(&answer), 0, "{blocked}: {answer:?}");
+        live.send(queued);
     }
+    // no answer to any of them, and the search still runs
+    let waiting = live.sync();
+    assert_eq!(waiting, ["readyok"]);
     live.send("stop");
     let answer = live.read_until("bestmove");
     assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
-    // the dropped `position` is not played later: the next search is from the start position
-    live.go("");
+    // the queued `go` starts a second search, and the commands after it do not stop it
+    live.read_until(SEARCHING);
+    let waiting = live.sync();
+    assert_eq!(waiting, ["readyok"]);
     live.send("stop");
     let answer = live.read_until("bestmove");
-    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
     let (lines, engine) = live.finish();
     assert_eq!(bestmoves(&lines), 2, "{lines:?}");
-    assert_eq!(engine.questions, [START_FEN, START_FEN]);
-    assert_eq!(engine.new_games, 0);
-    assert!(engine.settings.is_empty(), "{:?}", engine.settings);
+    // the second `stop` found the second search still running
+    assert!(!lines.iter().any(|line| line == NO_SEARCH), "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
+    assert_eq!(engine.new_games, 1);
+    assert_eq!(
+        engine.settings,
+        [("Hash".to_string(), OptionValue::Spin(64))]
+    );
 }
 
 // 6. with `stop_search_flag` on, `position` during a search stops it: the search answers `bestmove`
@@ -609,4 +630,156 @@ fn nothing_is_blocked_after_a_search_ended_by_itself() {
     assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
     let (lines, _) = live.finish();
     assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+}
+
+// 13. with `stop_search_flag` off, `stop`, `position` and `go` sent back to back: the stopping
+//     search answers one `bestmove` for the old position, then the `go` searches the new one
+#[test]
+fn position_and_go_right_after_stop_wait_for_the_bestmove() {
+    let mut live = Live::start(false);
+    live.go("");
+    live.send("stop");
+    live.send("position startpos moves e2e4");
+    live.send("go");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    let started = live.read_until(SEARCHING);
+    assert_eq!(bestmoves(&started), 0, "{started:?}");
+    live.send("stop");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
+    let (lines, engine) = live.finish();
+    assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
+}
+
+// 14. with `stop_search_flag` on, `position` and `go` sent back to back during a search: the
+//     `position` stops it, the `go` waits too, so one `bestmove` for the old position, then a
+//     search of the new one
+#[test]
+fn stop_search_flag_on_position_and_go_back_to_back_search_the_new_position() {
+    let mut live = Live::start(true);
+    live.go("");
+    live.send("position startpos moves e2e4");
+    live.send("go");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    let started = live.read_until(SEARCHING);
+    assert_eq!(bestmoves(&started), 0, "{started:?}");
+    live.send("stop");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
+    let (lines, engine) = live.finish();
+    assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
+}
+
+// 15. `stop`, `position` and `quit` sent back to back, whatever `stop_search_flag` is: one
+//     `bestmove`, the waiting `position` is thrown away, and `run` returns while the input is open
+#[test]
+fn quit_while_stopping_throws_away_the_waiting_commands() {
+    for stop_search_flag in [false, true] {
+        let mut live = Live::start(stop_search_flag);
+        live.go("");
+        live.send("stop");
+        live.send("position startpos moves e2e4");
+        live.send("quit");
+        let answer = live.read_until("bestmove");
+        assert_eq!(
+            answer.last(),
+            Some(&bestmove_in(START_FEN)),
+            "stop_search_flag {stop_search_flag}"
+        );
+        let (lines, engine) = live.end();
+        assert_eq!(
+            bestmoves(&lines),
+            1,
+            "stop_search_flag {stop_search_flag}: {lines:?}"
+        );
+        assert_eq!(
+            engine.questions,
+            [START_FEN],
+            "stop_search_flag {stop_search_flag}"
+        );
+    }
+}
+
+// 16. with `stop_search_flag` off, `quit` during a search with commands waiting: the search
+//     answers `bestmove` and `run` returns; the waiting `position` and `go` never run
+#[test]
+fn quit_during_a_search_throws_away_the_queue() {
+    let mut live = Live::start(false);
+    live.go("");
+    live.send("position startpos moves e2e4");
+    live.send("go");
+    let waiting = live.sync();
+    assert_eq!(waiting, ["readyok"]);
+    live.send("quit");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    let (lines, engine) = live.end();
+    assert_eq!(bestmoves(&lines), 1, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN]);
+}
+
+// 17. with `stop_search_flag` off, `position` during a search that ends by its own limit gets no
+//     answer; it runs after the search's `bestmove`, so the next `go` searches the new position
+#[test]
+fn a_queued_position_runs_after_a_search_ends_by_itself() {
+    let mut live = Live::start(false);
+    live.go("movetime 300");
+    live.send("position startpos moves e2e4");
+    let waiting = live.sync();
+    assert_eq!(waiting, ["readyok"]);
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    live.go("");
+    live.send("stop");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
+    let (lines, engine) = live.finish();
+    assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
+}
+
+// 18. the input ends while a search is stopping, with `position` and `go movetime` waiting: the
+//     search answers `bestmove`, the queued `go` still searches the new position and answers
+//     `bestmove` at its limit, and then `run` returns
+#[test]
+fn the_queue_still_runs_when_the_input_ends() {
+    let mut live = Live::start(false);
+    live.go("");
+    live.send("stop");
+    live.send("position startpos moves e2e4");
+    live.send("go movetime 100");
+    live.close_input();
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    live.read_until(SEARCHING);
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
+    let (lines, engine) = live.end();
+    assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
+}
+
+// 19. with `stop_search_flag` off, `isready` while a `position` waits is answered at once, before
+//     any `bestmove`, and the waiting `position` still runs after the search
+#[test]
+fn isready_is_answered_while_commands_wait() {
+    let mut live = Live::start(false);
+    live.go("");
+    live.send("position startpos moves e2e4");
+    let ready = live.sync();
+    assert_eq!(ready, ["readyok"]);
+    live.send("stop");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(START_FEN)));
+    live.go("");
+    live.send("stop");
+    let answer = live.read_until("bestmove");
+    assert_eq!(answer.last(), Some(&bestmove_in(AFTER_E4)));
+    let (lines, engine) = live.finish();
+    assert_eq!(bestmoves(&lines), 2, "{lines:?}");
+    assert_eq!(engine.questions, [START_FEN, AFTER_E4]);
 }

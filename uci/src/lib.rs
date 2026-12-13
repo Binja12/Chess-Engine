@@ -47,7 +47,9 @@ pub const AUTHOR: &str = "Binja";
 /// `position`, `setoption`, `go` (depth, nodes, movetime; with the engine's reports as `info`
 /// lines, then `bestmove`), `stop` (the search returns now, or no search is running) and `quit`.
 /// Unknown commands, and the ones with nothing to do yet (`debug`, `register`, `ponderhit`), get
-/// no answer. When the input ends during a search, the search is waited for.
+/// no answer. During a search, `isready`, `stop` and `quit` are handled at once; the other
+/// commands wait and run after its `bestmove` (with `stop_search_flag` on, they stop it first).
+/// When the input ends during a search, the search is waited for.
 pub fn run(
     input: impl BufRead + Send,
     output: &mut impl Write,

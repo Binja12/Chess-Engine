@@ -1,8 +1,11 @@
 //! The runtime of a UCI session: the input thread, the search thread, and the message loop that
 //! takes their messages one by one. It knows when things happen (a search runs or not, the
 //! engine is away or back, the input ended) and handles the commands about a search: `go`,
-//! `stop`, and the search's reports and answer. The other commands are in `commands.rs`.
+//! `stop`, and the search's reports and answer. Every other command goes through one queue: it
+//! runs at once when no search runs, and after the search's `bestmove` when one does. Those
+//! commands are in `commands.rs`.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,8 +58,13 @@ pub(crate) struct Session<'output, 'engine, W: Write> {
     pub(crate) output: &'output mut W,
     /// The sending end of the channel to the message loop, for the search threads.
     sender: Sender<Message<'engine>>,
-    /// How the input ended, when it ended during a search: the session ends after the search.
-    pending_input_end: Option<io::Result<()>>,
+    /// How the session ends, when the input ended or `quit` came during a search: it ends once no
+    /// search runs and no command waits.
+    pending_end: Option<io::Result<()>>,
+    /// The commands to run (`uci`, `ucinewgame`, `position`, `setoption`, `go`), oldest first:
+    /// every one comes through here, and `drain_queue` runs it as soon as no search runs. Empty
+    /// whenever no search runs.
+    queue: VecDeque<Command>,
     /// The engine's run flag, shared with it: it reaches the search while the engine is away.
     run_flag: Arc<AtomicBool>,
     /// The `stop_search_flag` setting: off until `setoption` turns it on.
@@ -131,7 +139,8 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
             position: start_position(),
             output,
             sender,
-            pending_input_end: None,
+            pending_end: None,
+            queue: VecDeque::new(),
             run_flag,
             commands_stop_search: false,
         }
@@ -172,7 +181,7 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
                 Message::InputCommand(command) => self.on_input_command(command, scope)?,
                 Message::InputEnded(result) => self.on_input_ended(result)?,
                 Message::SearchReport(info) => self.on_search_report(&info)?,
-                Message::SearchDone(engine, moves) => self.on_search_done(engine, moves)?,
+                Message::SearchDone(engine, moves) => self.on_search_done(engine, moves, scope)?,
             };
             // the GUI is waiting for the answer: send it now
             self.output.flush()?;
@@ -183,8 +192,9 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         Ok(())
     }
 
-    /// A command from the input thread: runs it. A command missing an argument it needs is
-    /// reported with an `info string`.
+    /// A command from the input thread. `isready`, `stop` and `quit` are handled at once, also
+    /// during a search; every other command goes into the queue, which then runs what it can
+    /// (`drain_queue`). A command missing an argument it needs is reported with an `info string`.
     fn on_input_command<'scope>(
         &mut self,
         command: Result<Command, ParseError>,
@@ -202,29 +212,29 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
             }
         };
         match command {
-            Command::Uci => self.uci()?,
             Command::IsReady => writeln!(self.output, "readyok")?,
-            Command::UciNewGame => self.new_game(),
-            Command::Position { start, moves } => self.set_position(start, moves)?,
-            Command::SetOption { name, value } => self.set_option(&name, &value)?,
-            Command::Go(limits) => self.go(limits, scope),
             Command::Stop => self.stop()?,
-            Command::Quit => return Ok(Flow::End),
+            Command::Quit => return Ok(self.quit()),
             // known, but nothing to do yet
             Command::Ignored => {}
+            // the rest always go through the queue: run now if no search runs, else after it
+            command => {
+                self.queue.push_back(command);
+                return self.drain_queue(scope);
+            }
         }
         Ok(Flow::Continue)
     }
 
     /// The input ended, with `result`: the session is over, unless a search runs. Then it is
-    /// over when the search is done.
+    /// over when the search is done and the commands waiting for it have run.
     fn on_input_ended(&mut self, result: io::Result<()>) -> io::Result<Flow> {
         // no search running: end now (an error is passed on)
         if self.idle_engine.is_some() {
             return result.map(|()| Flow::End);
         }
-        // a search is running: end after its bestmove
-        self.pending_input_end = Some(result);
+        // a search is running: end after its bestmove and the waiting commands
+        self.pending_end = Some(result);
         Ok(Flow::Continue)
     }
 
@@ -235,13 +245,17 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
     }
 
     /// The search is done: the engine is back, and its best move is answered as `bestmove`, or
-    /// `bestmove 0000` when there is no legal move. If the input ended meanwhile, the session is
-    /// over.
-    fn on_search_done(
+    /// `bestmove 0000` when there is no legal move. Then the commands that waited for it run
+    /// (`drain_queue`).
+    fn on_search_done<'scope>(
         &mut self,
         engine: &'engine mut dyn Engine,
         moves: Vec<Move>,
-    ) -> io::Result<Flow> {
+        scope: &'scope Scope<'scope, '_>,
+    ) -> io::Result<Flow>
+    where
+        'engine: 'scope,
+    {
         // the engine is back
         self.idle_engine = Some(engine);
         match moves.first() {
@@ -249,12 +263,73 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
             // no legal move: "0000" is UCI's null move
             None => writeln!(self.output, "bestmove 0000")?,
         }
-        // if the input ended during the search, the session ends now
-        match self.pending_input_end.take() {
-            // Ok → end now; an error is passed on
-            Some(result) => result.map(|()| Flow::End),
-            None => Ok(Flow::Continue),
+        self.drain_queue(scope)
+    }
+
+    /// The only place commands run: runs the queued commands, oldest first, while no search
+    /// runs. Called after each command is queued and after each search. A `go` starts a search,
+    /// and the commands after it wait for that search; with `stop_search_flag` on, a command left
+    /// waiting stops it. If the input ended or `quit` came during a search, the session is over
+    /// once nothing runs and nothing waits.
+    fn drain_queue<'scope>(&mut self, scope: &'scope Scope<'scope, '_>) -> io::Result<Flow>
+    where
+        'engine: 'scope,
+    {
+        // run them while the engine is here; a `go` takes it away
+        while self.idle_engine.is_some() {
+            let Some(command) = self.queue.pop_front() else {
+                break;
+            };
+            self.run_command(command, scope)?;
         }
+        // something waits for a running search: with the flag on, it stops the search
+        if !self.queue.is_empty() && self.commands_stop_search {
+            self.run_flag.store(false, Ordering::Relaxed);
+        }
+        // nothing runs and nothing waits: end now if the input ended or `quit` came
+        if self.idle_engine.is_some()
+            && let Some(result) = self.pending_end.take()
+        {
+            // Ok → end now; an error is passed on
+            return result.map(|()| Flow::End);
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// Runs one command taken from the queue: `uci`, `ucinewgame`, `position`, `setoption` or
+    /// `go`. Only `drain_queue` calls it, while the engine is idle.
+    fn run_command<'scope>(
+        &mut self,
+        command: Command,
+        scope: &'scope Scope<'scope, '_>,
+    ) -> io::Result<()>
+    where
+        'engine: 'scope,
+    {
+        match command {
+            Command::Uci => self.uci()?,
+            Command::UciNewGame => self.new_game(),
+            Command::Position { start, moves } => self.set_position(start, moves)?,
+            Command::SetOption { name, value } => self.set_option(&name, &value)?,
+            Command::Go(limits) => self.go(limits, scope),
+            // never queued: on_input_command handles them at once
+            Command::IsReady | Command::Stop | Command::Quit | Command::Ignored => {}
+        }
+        Ok(())
+    }
+
+    /// `quit`: the session is over. During a search, the search is stopped first and its
+    /// `bestmove` written; the commands waiting for it never run.
+    fn quit(&mut self) -> Flow {
+        // nothing is searching: end now
+        if self.idle_engine.is_some() {
+            return Flow::End;
+        }
+        // stop the search, drop what waits, and end after its bestmove
+        self.run_flag.store(false, Ordering::Relaxed);
+        self.queue.clear();
+        self.pending_end = Some(Ok(()));
+        Flow::Continue
     }
 
     /// `go`: starts a search of the session's position within `limits` (`None`: the engine's
