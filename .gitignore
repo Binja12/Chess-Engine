@@ -32,3 +32,9 @@ CLAUDE.local.md
 # Untracked working notes
 NN-PLAN.md
 docs/OPTIMIZATION.md
+
+# Vision video (script, rendered scenes and frames)
+video/
+
+# Personal Rust self-test
+test.md
