@@ -1,11 +1,16 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use board::color::Color;
 use board::movegen::legal_moves;
+use board::moves::Move;
 use board::piece::PieceKind;
-use engine_api::{DEFAULT_TIME, Engine, SearchLimits};
+use board::position::Position;
+use engine_api::{Engine, Score, SearchInfo, SearchLimits};
 
-// the Line struct: a line of moves kept on the stack, in line.rs
+// where the search keeps its best line (Line) or keeps none (NoLine), in line.rs
 mod line;
-use line::{Line, MAX_DEPTH};
+use line::{Line, LineKeeper, MAX_DEPTH, NoLine};
 
 /// The depth searched when the limits give none (the default limits give only a time).
 /// Your choice: change it as you like.
@@ -18,14 +23,21 @@ const MATE: i32 = 1_000_000;
 /// because -i32::MIN does not fit in an i32.
 const INFINITY: i32 = 2_000_000;
 
+/// Engine A: picks its moves by searching the game tree and scoring positions by material.
 pub struct AbEngine {
+    /// The limits from `set_limits`, the default ones until it is called.
     pub limits: SearchLimits,
+    /// `true` while the caller wants the search to go on; the caller writes it, the engine reads it.
+    run_flag: Arc<AtomicBool>,
 }
 
 impl AbEngine {
+    /// A new engine with the default limits, not searching.
     pub fn new() -> AbEngine {
         AbEngine {
             limits: SearchLimits::default(),
+            // not searching until the caller raises it
+            run_flag: Arc::new(AtomicBool::new(false)),
         }
     }
     /// The material value of one piece, in centipawns. The king is never captured, so it counts 0.
@@ -41,7 +53,7 @@ impl AbEngine {
     }
 
     /// Material balance in centipawns, from the side to move's point of view.
-    pub fn evaluate(pos: &board::position::Position) -> i32 {
+    pub fn evaluate(pos: &Position) -> i32 {
         let kinds = [
             PieceKind::Pawn,
             PieceKind::Knight,
@@ -67,7 +79,17 @@ impl AbEngine {
     /// The score of `pos` searched `depth` half-moves deep, from the side to move's point of view.
     /// `line` is filled with the best line from `pos` downward (empty at a leaf or a game end).
     /// `ply` is how many half-moves `pos` is from the root (the root's children are ply 1).
-    fn minmax(pos: &mut board::position::Position, depth: u32, ply: u32, line: &mut Line) -> i32 {
+    /// `L` decides whether lines are kept (`Line`) or not (`NoLine`): the scores are the same.
+    /// `nodes` goes up by one for every position searched.
+    fn minmax<L: LineKeeper>(
+        pos: &mut Position,
+        depth: u32,
+        ply: u32,
+        line: &mut L,
+        nodes: &mut u64,
+    ) -> i32 {
+        // one more position looked at
+        *nodes += 1;
         // this node's best line so far: none yet
         line.clear();
 
@@ -89,11 +111,11 @@ impl AbEngine {
         // every side picks the move that is best for itself: the maximum, from its own view
         let mut best = -INFINITY;
         // where each child writes its best line; on the stack, reused for every child
-        let mut child_line = Line::new();
+        let mut child_line = L::new();
         for &mv in moves.as_slice() {
             let undo = pos.make_move(mv);
             // the child's score is from the opponent's view: negate it to get ours
-            let score = -Self::minmax(pos, depth - 1, ply + 1, &mut child_line);
+            let score = -Self::minmax(pos, depth - 1, ply + 1, &mut child_line, nodes);
             pos.unmake_move(mv, undo);
             if score > best {
                 best = score;
@@ -107,23 +129,26 @@ impl AbEngine {
     /// The root of the search: every legal move of `pos` searched `depth` half-moves deep (the root
     /// move counts as one), the best `n` kept. Each entry is a score and its line, the line starting
     /// with the root move; best first, at most `n` entries, none when `pos` has no legal move.
-    fn search_root(
-        pos: &mut board::position::Position,
+    /// With `NoLine` as `L` no lines are kept: each entry's line is its root move alone.
+    /// `nodes` goes up by one for every position searched below the root.
+    fn search_root<L: LineKeeper>(
+        pos: &mut Position,
         n: usize,
         depth: u32,
-    ) -> Vec<(i32, Vec<board::moves::Move>)> {
+        nodes: &mut u64,
+    ) -> Vec<(i32, Vec<Move>)> {
         // the root move is the first half-move, so its child is searched one less; depth 0 is
         // searched as depth 1, so there is always a move to answer with
         let child_depth = depth.max(1) - 1;
 
         let moves = legal_moves(pos);
-        let mut scored: Vec<(i32, Vec<board::moves::Move>)> = Vec::new();
-        let mut child_line = Line::new();
+        let mut scored: Vec<(i32, Vec<Move>)> = Vec::new();
+        let mut child_line = L::new();
         for &mv in moves.as_slice() {
             let undo = pos.make_move(mv);
             // the child's score is from the opponent's view: negate it to get the root side's
             // the root's children are one half-move from the root: ply 1
-            let score = -Self::minmax(pos, child_depth, 1, &mut child_line);
+            let score = -Self::minmax(pos, child_depth, 1, &mut child_line, nodes);
             pos.unmake_move(mv, undo);
             // the root move's line: the move, then the child's best line. A Vec here is fine:
             // one per root move, not one per node
@@ -137,6 +162,31 @@ impl AbEngine {
         scored.truncate(n);
         scored
     }
+
+    /// How deep a search with `limits` goes, in half-moves: the depth in `limits`, or in the limits
+    /// from `set_limits` when `limits` is `None`, or `DEFAULT_DEPTH` when they name none. At least
+    /// 1, so there is always a move, and at most `MAX_DEPTH`, what a `Line` can hold.
+    fn search_depth(&self, limits: Option<SearchLimits>) -> u32 {
+        let limits = limits.unwrap_or(self.limits);
+        limits
+            .depth
+            .unwrap_or(DEFAULT_DEPTH)
+            .clamp(1, MAX_DEPTH as u32)
+    }
+
+    /// A score of the search as a report gives it: a mate as its number of moves (positive when
+    /// the side to move mates, negative when it gets mated), anything else in centipawns.
+    fn report_score(score: i32) -> Score {
+        // how many half-moves until the mate, if `score` is a mate score
+        let mate_plies = MATE - score.abs();
+        if mate_plies <= MAX_DEPTH as i32 {
+            // half-moves to moves, rounded up: the mating side makes the last one
+            let moves = (mate_plies + 1) / 2;
+            Score::Mate(if score > 0 { moves } else { -moves })
+        } else {
+            Score::Centipawns(score)
+        }
+    }
 }
 
 impl Default for AbEngine {
@@ -146,30 +196,67 @@ impl Default for AbEngine {
 }
 
 impl Engine for AbEngine {
-    fn set_limits(&mut self, limits: engine_api::SearchLimits) {
+    /// `AB`.
+    fn name(&self) -> &str {
+        "AB"
+    }
+
+    /// A handle to the engine's run flag.
+    fn run_flag(&self) -> Arc<AtomicBool> {
+        // another handle to the same bool, not a copy
+        Arc::clone(&self.run_flag)
+    }
+
+    /// Keeps `limits` for the searches that get none of their own.
+    fn set_limits(&mut self, limits: SearchLimits) {
         self.limits = limits;
     }
 
-    fn get_moves(
-        &mut self,
-        pos: &board::position::Position,
-        n: usize,
-        limits: Option<engine_api::SearchLimits>,
-    ) -> Vec<board::moves::Move> {
-        // the limits for this search: the ones passed in, or else the ones from set_limits
-        let limits = limits.unwrap_or(self.limits);
-        // never deeper than a Line can hold
-        let depth = limits.depth.unwrap_or(DEFAULT_DEPTH).min(MAX_DEPTH as u32);
+    /// The `n` best moves of `pos`, best first, searched to the depth in the limits. The fast way:
+    /// the search keeps no lines and reports nothing. Same moves, in the same order, as
+    /// `get_moves_with_info`.
+    fn get_moves(&mut self, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move> {
+        let depth = self.search_depth(limits);
         // search_root plays moves on the position, so it gets a copy
         let mut p = pos.clone();
-        // each line starts with its root move: that is the move to return
-        Self::search_root(&mut p, n, depth)
+        let mut nodes = 0;
+        // without lines, each entry's line is its root move alone: that is the move to return
+        Self::search_root::<NoLine>(&mut p, n, depth, &mut nodes)
             .into_iter()
             .map(|(_score, line)| line[0])
             .collect()
     }
 
-    fn get_eval(&mut self, pos: &board::position::Position) -> i32 {
+    /// The `n` best moves of `pos`, best first, like `get_moves`, with the search keeping its
+    /// lines. Reports once, when the search is done: the depth searched, the best move's score,
+    /// the positions searched and the best line. Nothing when it answers with no move.
+    fn get_moves_with_info(
+        &mut self,
+        pos: &Position,
+        n: usize,
+        limits: Option<SearchLimits>,
+        report: &mut dyn FnMut(&SearchInfo),
+    ) -> Vec<Move> {
+        let depth = self.search_depth(limits);
+        // search_root plays moves on the position, so it gets a copy
+        let mut p = pos.clone();
+        let mut nodes = 0;
+        let lines = Self::search_root::<Line>(&mut p, n, depth, &mut nodes);
+        // the first entry is the best move with its line
+        if let Some((score, line)) = lines.first() {
+            report(&SearchInfo {
+                depth,
+                score: Self::report_score(*score),
+                nodes,
+                pv: line.clone(),
+            });
+        }
+        // each line starts with its root move: that is the move to return
+        lines.into_iter().map(|(_score, line)| line[0]).collect()
+    }
+
+    /// The material balance of `pos`, from the side to move's point of view.
+    fn get_eval(&mut self, pos: &Position) -> i32 {
         Self::evaluate(pos)
     }
 }

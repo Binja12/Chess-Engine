@@ -28,10 +28,20 @@ What it does:
 - **Depth:** in half-moves (plies), as in UCI and `SearchLimits`. Taken from the limits, or
   `DEFAULT_DEPTH` (3) when they give none; at most `MAX_DEPTH` (64); depth 0 is searched as
   depth 1 so there is always a move. Time and node limits are not used yet.
+- **Two ways to ask (design choice 2):** `get_moves` is the fast way: the search keeps no lines
+  and reports nothing. `get_moves_with_info` keeps the lines and reports once, when the search is
+  done: the depth, the best move's score, the positions searched and the best line. Both give the
+  same moves in the same order.
+- **Reported score:** a mate score becomes a number of moves (`Score::Mate`: positive when the
+  side to move mates, negative when it gets mated), anything else is in centipawns.
+- **Nodes:** every position the search reaches below the root counts as one node. At depth 1 that
+  is the number of legal moves.
 
-Not done yet: alpha-beta pruning, move ordering, time and node limits.
+Not done yet: alpha-beta pruning, move ordering, time and node limits, and stopping: the engine
+hands out its run flag (`run_flag`), but the search does not read it yet.
 
-Tests: all 19 `engine-ab` tests pass.
+Tests: all 35 `engine-ab` tests pass (19 from before, 16 in `tests/info_tests.rs` for the two
+ways to ask and the reports).
 
 ## Design choices
 
@@ -89,3 +99,44 @@ one step.
 
 Real engines do much the same: Stockfish (from memory) keeps the line of each node that needs one
 in a fixed-size local array on the stack and copies "move + child's line" into it.
+
+### 2. Two ways to ask: one search, compiled twice (`LineKeeper`)
+
+**What was needed.** Two kinds of caller. A match or a benchmark only wants the best move, as
+fast as possible. A GUI also wants the line the engine expects. Keeping lines is extra work at
+every node (a new `Line` of 128 bytes, and a copy each time the best move changes), so the caller
+that does not need them should not pay for them.
+
+**What was built.**
+
+- `LineKeeper` (in `src/line.rs`): a trait for "what the search does with a node's best line":
+  `new`, `clear`, `set`, `as_slice`.
+- Two keepers: `Line` keeps the line (design choice 1). `NoLine` has no fields and every method
+  is empty.
+- `minmax` and `search_root` are written once, for any keeper (`fn minmax<L: LineKeeper>`). Rust
+  compiles a generic function once per type it is used with, so there are two compiled searches:
+  one with the line work, and one where the empty methods are gone and nothing is left of it.
+- `get_moves` runs the search with `NoLine`, `get_moves_with_info` with `Line`. The scores, and
+  so the moves and their order, are the same: the keeper never takes part in a comparison.
+
+**Other options that were considered.**
+
+| Option | Result |
+|---|---|
+| One search with `Option<&mut Line>` (or a `bool` parameter) | One copy of the code, but a check at every node at run time. |
+| Two search functions, one with lines and one without | No check, but every change to the search is written twice and must stay identical. |
+| A compile-time flag (`const LINES: bool`) with `if LINES` around the line work | Compiled twice like the trait, and simple to read. It removes the code inside the `if`s, but the `Line` values stay in the signature, and line work that is not wrapped still runs. |
+| A trait with two keepers (chosen) | Compiled twice; the fast search has no line to create, pass or copy, and nothing can be forgotten. |
+
+**Measured (2026-12-15, release build, best of 5, two runs).** Lines against no lines, same
+moves:
+
+| Position | Nodes | No lines | Lines | Lines / no lines |
+|---|---|---|---|---|
+| Start, depth 5 | 5,072,212 | 4382 ms, 3313 ms | 4309 ms, 3532 ms | 0.98, 1.07 |
+| Kiwipete, depth 4 | 4,185,552 | 5423 ms, 5324 ms | 5367 ms, 5259 ms | 0.99, 0.99 |
+
+No difference that can be told from noise: the two runs of the same search differ more from each
+other than lines differ from no lines. In plain minimax the time goes to generating and playing
+moves (about 1 microsecond per node), and the line work is small next to it. The measurement is
+worth repeating when the search gets faster per node.
