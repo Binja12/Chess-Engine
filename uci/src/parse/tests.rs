@@ -1,7 +1,7 @@
 //! Tests of `parse_command`, the reading of one GUI line into a `Command`:
 //! - finding the command word (words before it skipped, args never taken for a command)
 //! - commands without arguments, and the ignored ones
-//! - `position` (startpos / fen, moves), `setoption` (name / value), `go` (limits)
+//! - `position` (startpos / fen, moves), `setoption` (name / value), `go` (limits, clock times)
 //! - the errors and their `info string` text
 //!
 //! **Why this is a unit test.** `parse_command` is crate-only (not part of the public API), so
@@ -17,6 +17,7 @@ use engine_api::SearchLimits;
 
 // everything in parse.rs, the private items too
 use super::*;
+use crate::clock::Clock;
 
 /// The command of a line that must parse without error.
 fn parse(line: &str) -> Option<Command> {
@@ -51,11 +52,39 @@ fn limits(depth: Option<u32>, nodes: Option<u64>, time_ms: Option<u64>) -> Searc
     }
 }
 
-/// The `Go` command of a line.
+/// The limits of the `Go` command of a line.
 fn go(line: &str) -> Option<SearchLimits> {
     match parse(line) {
-        Some(Command::Go(limits)) => limits,
+        Some(Command::Go { limits, .. }) => limits,
         other => panic!("{line:?} gave {other:?}, not a Go"),
+    }
+}
+
+/// The limits and the clock of the `Go` command of a line.
+fn go_with_clock(line: &str) -> (Option<SearchLimits>, Clock) {
+    match parse(line) {
+        Some(Command::Go { limits, clock }) => (limits, clock),
+        other => panic!("{line:?} gave {other:?}, not a Go"),
+    }
+}
+
+/// The clock of the `Go` command of a line.
+fn go_clock(line: &str) -> Clock {
+    go_with_clock(line).1
+}
+
+/// A `Clock` from milliseconds: the two times (`None`: not given) and the two increments.
+fn clock(
+    white_time_ms: Option<u64>,
+    black_time_ms: Option<u64>,
+    white_increment_ms: u64,
+    black_increment_ms: u64,
+) -> Clock {
+    Clock {
+        white_time: white_time_ms.map(Duration::from_millis),
+        black_time: black_time_ms.map(Duration::from_millis),
+        white_increment: Duration::from_millis(white_increment_ms),
+        black_increment: Duration::from_millis(black_increment_ms),
     }
 }
 
@@ -95,7 +124,10 @@ fn words_before_the_command_are_skipped() {
         ),
         (
             "junk go depth 3",
-            Command::Go(Some(limits(Some(3), None, None))),
+            Command::Go {
+                limits: Some(limits(Some(3), None, None)),
+                clock: Clock::default(),
+            },
         ),
     ];
     for (line, expected) in cases {
@@ -111,7 +143,10 @@ fn an_argument_that_is_a_command_word_is_not_taken_for_a_command() {
         ("isready quit", Command::IsReady),
         (
             "go depth 3 stop",
-            Command::Go(Some(limits(Some(3), None, None))),
+            Command::Go {
+                limits: Some(limits(Some(3), None, None)),
+                clock: Clock::default(),
+            },
         ),
         (
             "position startpos moves quit",
@@ -139,7 +174,10 @@ fn tabs_extra_spaces_and_a_trailing_carriage_return_do_not_matter() {
         ),
         (
             "go\tdepth\t7\r",
-            Command::Go(Some(limits(Some(7), None, None))),
+            Command::Go {
+                limits: Some(limits(Some(7), None, None)),
+                clock: Clock::default(),
+            },
         ),
     ];
     for (line, expected) in cases {
@@ -543,6 +581,289 @@ fn a_limit_given_twice_keeps_the_last_one() {
     for (line, expected) in cases {
         assert_eq!(go(line), Some(expected), "{line:?}");
     }
+}
+
+// ---- go: clock times ----
+
+#[test]
+fn go_reads_each_clock_word_alone_in_milliseconds() {
+    let cases = [
+        ("go wtime 3000", clock(Some(3000), None, 0, 0)),
+        ("go btime 4000", clock(None, Some(4000), 0, 0)),
+        ("go winc 100", clock(None, None, 100, 0)),
+        ("go binc 200", clock(None, None, 0, 200)),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn go_reads_the_four_clock_words_together_in_any_order() {
+    let expected = clock(Some(300_000), Some(295_000), 2000, 1000);
+    for line in [
+        "go wtime 300000 btime 295000 winc 2000 binc 1000",
+        "go binc 1000 winc 2000 btime 295000 wtime 300000",
+        "go winc 2000 wtime 300000 binc 1000 btime 295000",
+        "go btime 295000 binc 1000 wtime 300000 winc 2000",
+    ] {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn go_reads_a_clock_of_zero_and_a_very_large_clock() {
+    let day_ms = 24 * 60 * 60 * 1000;
+    let cases = [
+        ("go wtime 0 btime 0", clock(Some(0), Some(0), 0, 0)),
+        ("go wtime 1 btime 1", clock(Some(1), Some(1), 0, 0)),
+        (
+            "go wtime 86400000 btime 86400000",
+            clock(Some(day_ms), Some(day_ms), 0, 0),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn a_time_of_zero_is_not_a_missing_time() {
+    assert_eq!(go_clock("go wtime 0").white_time, Some(Duration::ZERO));
+    assert_eq!(go_clock("go wtime 0").black_time, None);
+    assert_eq!(go_clock("go btime 0").black_time, Some(Duration::ZERO));
+    assert_eq!(go_clock("go btime 0").white_time, None);
+}
+
+#[test]
+fn go_without_clock_words_has_the_default_clock() {
+    for line in [
+        "go",
+        "go infinite",
+        "go ponder",
+        "go depth 5",
+        "go nodes 1000 movetime 200",
+        "go movestogo 20",
+        "go mate 3",
+        "go searchmoves e2e4 d2d4",
+    ] {
+        assert_eq!(go_clock(line), Clock::default(), "{line:?}");
+    }
+}
+
+#[test]
+fn the_default_clock_has_no_times_and_zero_increments() {
+    assert_eq!(Clock::default(), clock(None, None, 0, 0));
+}
+
+#[test]
+fn a_missing_increment_is_zero_and_a_missing_time_is_none() {
+    let cases = [
+        (
+            "go wtime 1000 btime 2000",
+            clock(Some(1000), Some(2000), 0, 0),
+        ),
+        ("go wtime 1000 winc 10", clock(Some(1000), None, 10, 0)),
+        ("go btime 2000 binc 20", clock(None, Some(2000), 0, 20)),
+        ("go winc 10 binc 20", clock(None, None, 10, 20)),
+        ("go wtime 1000 binc 20", clock(Some(1000), None, 0, 20)),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn clock_words_alone_give_no_limits() {
+    let cases = [
+        (
+            "go wtime 1000 btime 1000",
+            clock(Some(1000), Some(1000), 0, 0),
+        ),
+        ("go wtime 1000", clock(Some(1000), None, 0, 0)),
+        (
+            "go wtime 1000 btime 1000 winc 10 binc 10",
+            clock(Some(1000), Some(1000), 10, 10),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_with_clock(line), (None, expected), "{line:?}");
+    }
+}
+
+#[test]
+fn limits_and_clock_are_read_from_the_same_go() {
+    let cases = [
+        (
+            "go depth 5 wtime 1000",
+            limits(Some(5), None, None),
+            clock(Some(1000), None, 0, 0),
+        ),
+        (
+            "go wtime 1000 depth 5",
+            limits(Some(5), None, None),
+            clock(Some(1000), None, 0, 0),
+        ),
+        (
+            "go movetime 200 wtime 1000",
+            limits(None, None, Some(200)),
+            clock(Some(1000), None, 0, 0),
+        ),
+        (
+            "go btime 2000 nodes 77 binc 5",
+            limits(None, Some(77), None),
+            clock(None, Some(2000), 0, 5),
+        ),
+        (
+            "go wtime 1000 depth 3 btime 2000 nodes 9 winc 10 movetime 50 binc 20",
+            limits(Some(3), Some(9), Some(50)),
+            clock(Some(1000), Some(2000), 10, 20),
+        ),
+    ];
+    for (line, expected_limits, expected_clock) in cases {
+        assert_eq!(
+            go_with_clock(line),
+            (Some(expected_limits), expected_clock),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_negative_time_counts_as_zero() {
+    let cases = [
+        ("go wtime -500", clock(Some(0), None, 0, 0)),
+        ("go btime -1", clock(None, Some(0), 0, 0)),
+        ("go wtime -500 btime 2000", clock(Some(0), Some(2000), 0, 0)),
+        (
+            "go wtime 1000 btime -30000",
+            clock(Some(1000), Some(0), 0, 0),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn a_negative_increment_counts_as_zero() {
+    let cases = [
+        ("go winc -100", clock(None, None, 0, 0)),
+        ("go binc -100", clock(None, None, 0, 0)),
+        (
+            "go wtime 1000 winc -100 binc 20",
+            clock(Some(1000), None, 0, 20),
+        ),
+        (
+            "go btime 1000 binc -1 winc 10",
+            clock(None, Some(1000), 10, 0),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn a_negative_clock_gives_no_limits() {
+    assert_eq!(go("go wtime -500 btime -500 winc -10 binc -10"), None);
+}
+
+#[test]
+fn a_clock_word_without_a_number_keeps_its_default() {
+    let cases = [
+        ("go wtime", Clock::default()),
+        ("go btime", Clock::default()),
+        ("go winc", Clock::default()),
+        ("go binc", Clock::default()),
+        ("go wtime soon", Clock::default()),
+        ("go btime 1000 winc", clock(None, Some(1000), 0, 0)),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn the_word_after_a_clock_word_without_a_number_is_still_read() {
+    let cases = [
+        ("go wtime btime 3000", None, clock(None, Some(3000), 0, 0)),
+        ("go btime wtime 3000", None, clock(Some(3000), None, 0, 0)),
+        ("go winc binc 20", None, clock(None, None, 0, 20)),
+        ("go binc winc 10", None, clock(None, None, 10, 0)),
+        (
+            "go wtime depth 4",
+            Some(limits(Some(4), None, None)),
+            Clock::default(),
+        ),
+        ("go depth wtime 1000", None, clock(Some(1000), None, 0, 0)),
+        (
+            "go winc movetime 100 btime 2000",
+            Some(limits(None, None, Some(100))),
+            clock(None, Some(2000), 0, 0),
+        ),
+    ];
+    for (line, expected_limits, expected_clock) in cases {
+        assert_eq!(
+            go_with_clock(line),
+            (expected_limits, expected_clock),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn the_number_of_movestogo_is_never_taken_for_a_clock_time() {
+    let cases = [
+        ("go movestogo 40 wtime 1000", clock(Some(1000), None, 0, 0)),
+        (
+            "go wtime 1000 movestogo 40 btime 2000",
+            clock(Some(1000), Some(2000), 0, 0),
+        ),
+        ("go wtime 1000 movestogo 40", clock(Some(1000), None, 0, 0)),
+        (
+            "go wtime 1000 btime 2000 winc 10 binc 20 movestogo 40",
+            clock(Some(1000), Some(2000), 10, 20),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_with_clock(line), (None, expected), "{line:?}");
+    }
+}
+
+#[test]
+fn the_number_of_mate_is_never_taken_for_a_clock_time() {
+    let cases = [
+        ("go mate 3 wtime 1000", clock(Some(1000), None, 0, 0)),
+        (
+            "go btime 2000 mate 3 winc 10",
+            clock(None, Some(2000), 10, 0),
+        ),
+        ("go binc 20 mate 3", clock(None, None, 0, 20)),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_with_clock(line), (None, expected), "{line:?}");
+    }
+}
+
+#[test]
+fn go_skips_unknown_words_ponder_and_infinite_around_the_clock() {
+    let cases = [
+        ("go foo wtime 1000 bar", clock(Some(1000), None, 0, 0)),
+        ("go ponder btime 2000", clock(None, Some(2000), 0, 0)),
+        ("go infinite winc 10 binc 20", clock(None, None, 10, 20)),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(go_clock(line), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn tabs_and_a_trailing_carriage_return_do_not_matter_for_the_clock() {
+    assert_eq!(
+        go_with_clock("go\twtime  3000\tbtime 4000\r"),
+        (None, clock(Some(3000), Some(4000), 0, 0))
+    );
 }
 
 // ---- errors ----

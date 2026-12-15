@@ -156,7 +156,7 @@ Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movet
 - Stop-flag checks inside the search
 - Time limit inside the search (how the search goes deeper under a time limit is decided in this story)
 - Depth and time tests through the UCI binary
-- Clock times (`go wtime/btime`): only if the benchmark (B9) plays games on a clock
+- Clock times (`go wtime/btime/winc/binc`): the benchmark plays games on a clock, so this is needed. The time for a move is `remaining / 10 − increment − 50 ms` (50 ms is the safety margin), so at least the increment stays on the clock after the move; zero when that is negative, with no special rule for a low clock. A timer thread in the UCI session lowers the run flag when that time is over — *decided 2026-12-15; was "only if the benchmark (B9) plays games on a clock"*
 
 **B1 One game between two engines** (3)
 Done when: the `arena` crate plays one game between any two `Engine`s from parameters (who is White, the limits per move, the start position or the opening moves) and returns the result with its reason; tests reach every ending: checkmate, stalemate, the 50-move rule, threefold repetition, insufficient material (the CE-257 rules), and an illegal or missing move, which loses the game.
