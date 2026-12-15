@@ -4,23 +4,28 @@
 //! `stop`, and the search's reports and answer. Every other command goes through one queue: it
 //! runs at once when no search runs, and after the search's `bestmove` when one does. Those
 //! commands are in `commands.rs`.
+//!
+//! A `go` with the clock of the side to move also starts a timer thread: it waits for the move's
+//! time (`clock.rs`) and then tells the message loop, which stops the search.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::Scope;
+use std::time::Duration;
 
 use board::moves::Move;
 use board::position::Position;
 use engine_api::{Engine, SearchInfo, SearchLimits};
 
+use crate::clock::Clock;
 use crate::commands::start_position;
 use crate::parse::{Command, ParseError, parse_command};
 use crate::text::info_line;
 
-/// What reaches the message loop, from the input thread and from the search thread: each variant is
+/// What reaches the message loop, from the input, search and timer threads: each variant is
 /// named after the thread that sends it. `'engine` is how long the engine is borrowed for: a
 /// finished search hands the engine back in its message.
 pub(crate) enum Message<'engine> {
@@ -34,6 +39,8 @@ pub(crate) enum Message<'engine> {
     /// Search thread → message loop: the search ended; the engine it searched with, and its
     /// moves, best first.
     SearchDone(&'engine mut dyn Engine, Vec<Move>),
+    /// Timer thread → message loop: the move's time is over for the search with this number.
+    TimerExpired(u64),
 }
 
 /// Whether the session goes on after a message.
@@ -69,6 +76,12 @@ pub(crate) struct Session<'output, 'engine, W: Write> {
     run_flag: Arc<AtomicBool>,
     /// The `stop_search_flag` setting: off until `setoption` turns it on.
     pub(crate) commands_stop_search: bool,
+    /// The number of the latest search: the first is 1, and every `go` that searches counts one
+    /// up. A timer carries the number of its search, so it can only stop that one.
+    search_number: u64,
+    /// The cancel handle of the running search's timer, or `None` without one. Dropping it wakes
+    /// the timer, which then ends without a word.
+    timer_cancel: Option<Sender<()>>,
 }
 
 /// The body of the search thread, one per `go`: engine → channel → message loop. Asks `engine`
@@ -89,6 +102,24 @@ fn run_search<'engine>(
     });
     // done: send the moves back, and give the engine back with them
     let _ = sender.send(Message::SearchDone(engine, moves));
+}
+
+/// The body of the timer thread, one per `go` on the clock: waits for `budget`, the move's time,
+/// then tells the message loop that the time of search number `search_number` is over. It ends
+/// early, without telling, as soon as the session drops the other end of `cancelled`: the search
+/// is over, so nothing is left to stop.
+fn run_timer(
+    budget: Duration,
+    search_number: u64,
+    cancelled: Receiver<()>,
+    sender: Sender<Message<'_>>,
+) {
+    // sleep for the budget, but wake at once when the session drops its end. Nothing is ever
+    // sent on this channel: `Timeout` means the time is over, anything else means cancelled
+    if cancelled.recv_timeout(budget) == Err(RecvTimeoutError::Timeout) {
+        // if the message loop is gone, nobody is left to tell
+        let _ = sender.send(Message::TimerExpired(search_number));
+    }
 }
 
 /// The body of the input thread: GUI → `input` (stdin) → parse → channel → message loop. Sends
@@ -143,12 +174,14 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
             queue: VecDeque::new(),
             run_flag,
             commands_stop_search: false,
+            search_number: 0,
+            timer_cancel: None,
         }
     }
 
     /// Runs the session on the main thread until it is over (`message_loop`), then stops a search
-    /// that still runs: the scope that `scope` belongs to waits for its threads, so a search left
-    /// running would keep it open. `scope` is where `go` starts its search thread.
+    /// that still runs, and its timer: the scope that `scope` belongs to waits for its threads, so
+    /// a search or a timer left running would keep it open. `scope` is where `go` starts its search thread.
     pub(crate) fn run<'scope>(
         &mut self,
         receiver: &Receiver<Message<'engine>>,
@@ -161,6 +194,8 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         let result = self.message_loop(receiver, scope);
         // session over: stop a search that still runs, or the scope waits for it
         self.run_flag.store(false, Ordering::Relaxed);
+        // and wake its timer, if it has one
+        self.timer_cancel = None;
         result
     }
 
@@ -182,6 +217,7 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
                 Message::InputEnded(result) => self.on_input_ended(result)?,
                 Message::SearchReport(info) => self.on_search_report(&info)?,
                 Message::SearchDone(engine, moves) => self.on_search_done(engine, moves, scope)?,
+                Message::TimerExpired(search_number) => self.on_timer_expired(search_number),
             };
             // the GUI is waiting for the answer: send it now
             self.output.flush()?;
@@ -244,8 +280,19 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         Ok(Flow::Continue)
     }
 
-    /// The search is done: the engine is back, and its best move is answered as `bestmove`, or
-    /// `bestmove 0000` when there is no legal move. Then the commands that waited for it run
+    /// The move's time is over for search number `search_number`: that search is stopped through
+    /// the run flag, and its `bestmove` follows when it returns. Nothing happens when that search
+    /// is over already, so a late timer never stops the search after its own.
+    fn on_timer_expired(&mut self, search_number: u64) -> Flow {
+        // a search is running (the engine is away), and it is the timer's own
+        if self.idle_engine.is_none() && search_number == self.search_number {
+            self.run_flag.store(false, Ordering::Relaxed);
+        }
+        Flow::Continue
+    }
+
+    /// The search is done: the engine is back, its timer is cancelled, and its best move is
+    /// answered as `bestmove`, or `bestmove 0000` when there is no legal move. Then the commands that waited for it run
     /// (`drain_queue`).
     fn on_search_done<'scope>(
         &mut self,
@@ -258,6 +305,8 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
     {
         // the engine is back
         self.idle_engine = Some(engine);
+        // dropping the handle wakes the search's timer, if it has one: nothing left to stop
+        self.timer_cancel = None;
         match moves.first() {
             Some(best_move) => writeln!(self.output, "bestmove {best_move}")?,
             // no legal move: "0000" is UCI's null move
@@ -311,7 +360,7 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
             Command::UciNewGame => self.new_game(),
             Command::Position { start, moves } => self.set_position(start, moves)?,
             Command::SetOption { name, value } => self.set_option(&name, &value)?,
-            Command::Go(limits) => self.go(limits, scope),
+            Command::Go { limits, clock } => self.go(limits, clock, scope),
             // never queued: on_input_command handles them at once
             Command::IsReady | Command::Stop | Command::Quit | Command::Ignored => {}
         }
@@ -336,13 +385,39 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
     /// own) on a thread of its own, which takes the engine with it. The run flag is set first, so
     /// the search runs. The answer comes later, as messages: see `on_search_report` and
     /// `on_search_done`.
-    fn go<'scope>(&mut self, limits: Option<SearchLimits>, scope: &'scope Scope<'scope, '_>)
-    where
+    ///
+    /// When `clock` has the time of the side to move, and `limits` no `movetime` (which wins over
+    /// the clock), the search is on the clock: a timer thread stops it when the move's time is
+    /// over (`Clock::budget`), and the engine gets no time limit of its own, only the depth and
+    /// nodes of `limits`.
+    fn go<'scope>(
+        &mut self,
+        limits: Option<SearchLimits>,
+        clock: Clock,
+        scope: &'scope Scope<'scope, '_>,
+    ) where
         'engine: 'scope,
     {
         // hand the engine to the search; if a search already has it, do nothing
         let Some(engine) = self.idle_engine.take() else {
             return;
+        };
+        self.search_number += 1;
+        // the move's time from the clock, unless the go gave a movetime
+        let has_movetime = limits.is_some_and(|limits| limits.time.is_some());
+        let budget = if has_movetime {
+            None
+        } else {
+            clock.budget(self.position.side_to_move())
+        };
+        // on the clock, the timer is the time limit: the engine gets none of its own
+        let limits = match budget {
+            Some(_) => Some(SearchLimits {
+                depth: limits.and_then(|limits| limits.depth),
+                nodes: limits.and_then(|limits| limits.nodes),
+                time: None,
+            }),
+            None => limits,
         };
         // the search gets its own copy of the position
         let position = self.position.clone();
@@ -351,6 +426,14 @@ impl<'output, 'engine, W: Write> Session<'output, 'engine, W> {
         self.run_flag.store(true, Ordering::Relaxed);
         // start the search thread; `move` hands it the engine, position, limits and sender
         scope.spawn(move || run_search(engine, position, limits, sender));
+        // on the clock: start the timer too, and keep the handle that cancels it
+        if let Some(budget) = budget {
+            let (cancel, cancelled) = mpsc::channel();
+            self.timer_cancel = Some(cancel);
+            let search_number = self.search_number;
+            let sender = self.sender.clone();
+            scope.spawn(move || run_timer(budget, search_number, cancelled, sender));
+        }
     }
 
     /// `stop`: tells the running search to return now, through the run flag; its `bestmove`

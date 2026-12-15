@@ -10,8 +10,10 @@
 //! - `session`: the threads and the message loop, and the commands about a search (`go`, `stop`).
 //! - `commands`: the other commands (`uci`, `ucinewgame`, `position`, `setoption`).
 //! - `parse`: reading each line the GUI sends, once, into a typed command.
+//! - `clock`: the clock times of a `go`, and the time for a move they give.
 //! - `text`: writing values as UCI lines.
 
+mod clock;
 mod commands;
 mod parse;
 mod session;
@@ -44,8 +46,9 @@ pub const AUTHOR: &str = "Binja";
 /// The engine is with the search thread while it searches, and comes back with its answer.
 ///
 /// Answered: `uci` (with the engine's settings and `stop_search_flag`), `isready`, `ucinewgame`,
-/// `position`, `setoption`, `go` (depth, nodes, movetime; with the engine's reports as `info`
-/// lines, then `bestmove`), `stop` (the search returns now, or no search is running) and `quit`.
+/// `position`, `setoption`, `go` (depth, nodes, movetime, and the clock: wtime, btime, winc, binc;
+/// with the engine's reports as `info` lines, then `bestmove`), `stop` (the search returns now, or
+/// no search is running) and `quit`.
 /// Unknown commands, and the ones with nothing to do yet (`debug`, `register`, `ponderhit`), get
 /// no answer. During a search, `isready`, `stop` and `quit` are handled at once; the other
 /// commands wait and run after its `bestmove` (with `stop_search_flag` on, they stop it first).

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use engine_api::{OptionKind, OptionValue, SearchLimits};
 
+use crate::clock::Clock;
+
 // the parser's unit tests live in parse/tests.rs
 #[cfg(test)]
 mod tests;
@@ -49,8 +51,12 @@ pub(crate) enum Command {
     /// `setoption name <name> [value <value>]`: the name and the value as written, spaces kept
     /// between words; an empty value when there is none.
     SetOption { name: String, value: String },
-    /// `go [depth N] [nodes N] [movetime MS] ...`: the limits it gives, or `None` for none.
-    Go(Option<SearchLimits>),
+    /// `go [depth N] [nodes N] [movetime MS] [wtime MS] [btime MS] [winc MS] [binc MS] ...`: the
+    /// limits it gives, or `None` for none, and the clock times it gives.
+    Go {
+        limits: Option<SearchLimits>,
+        clock: Clock,
+    },
     /// `stop`
     Stop,
     /// `quit`
@@ -104,7 +110,7 @@ pub(crate) fn parse_command(line: &str) -> Result<Option<Command>, ParseError> {
         // a missing argument: hand the error up
         "position" => parse_position(words)?,
         "setoption" => parse_set_option(words)?,
-        "go" => Command::Go(parse_limits(words)),
+        "go" => parse_go(words),
         "stop" => Command::Stop,
         "quit" => Command::Quit,
         // debug, register, ponderhit: known, but nothing to do yet
@@ -168,13 +174,13 @@ fn parse_set_option<'line>(
     Ok(Command::SetOption { name, value })
 }
 
-/// The limits a `go` command gives: `depth`, `nodes` and `movetime` (in milliseconds), or `None`
-/// when it gives none of them, so the engine uses its own limits (the defaults unless
-/// `set_limits` changed them). A limit without a number after it is skipped. The clock times
-/// (`wtime`, `btime`, `winc`, `binc`, `movestogo`) and `mate` are read with their numbers but
-/// not used yet: how a clock becomes a limit is still open. `infinite` needs `stop` (CE-92), so
-/// it is not handled yet either; `ponder`, `searchmoves` and unknown words are skipped.
-fn parse_limits<'line>(words: impl Iterator<Item = &'line str>) -> Option<SearchLimits> {
+/// A `go` command, from the words after `go`. Its limits are `depth`, `nodes` and `movetime` (in
+/// milliseconds), or `None` when it gives none of them, so the engine uses its own limits (the
+/// defaults unless `set_limits` changed them). Its clock is `wtime`, `btime`, `winc` and `binc`
+/// (in milliseconds, a negative number counting as zero). A word without a number after it is
+/// skipped. `movestogo` and `mate` are read with their numbers but not used. `infinite` is not
+/// handled (it is a plain `go`); `ponder`, `searchmoves` and unknown words are skipped.
+fn parse_go<'line>(words: impl Iterator<Item = &'line str>) -> Command {
     // "depth 5 movetime 1000"; peekable lets us look at a word before taking it
     let mut words = words.peekable();
     let mut limits = SearchLimits {
@@ -182,6 +188,7 @@ fn parse_limits<'line>(words: impl Iterator<Item = &'line str>) -> Option<Search
         nodes: None,
         time: None,
     };
+    let mut clock = Clock::default();
     while let Some(word) = words.next() {
         match word {
             "depth" => {
@@ -199,8 +206,28 @@ fn parse_limits<'line>(words: impl Iterator<Item = &'line str>) -> Option<Search
                     limits.time = Some(Duration::from_millis(ms));
                 }
             }
-            // clock times: read but not used yet
-            "wtime" | "btime" | "winc" | "binc" | "movestogo" | "mate" => {
+            "wtime" => {
+                if let Some(time) = next_clock_time(&mut words) {
+                    clock.white_time = Some(time);
+                }
+            }
+            "btime" => {
+                if let Some(time) = next_clock_time(&mut words) {
+                    clock.black_time = Some(time);
+                }
+            }
+            "winc" => {
+                if let Some(increment) = next_clock_time(&mut words) {
+                    clock.white_increment = increment;
+                }
+            }
+            "binc" => {
+                if let Some(increment) = next_clock_time(&mut words) {
+                    clock.black_increment = increment;
+                }
+            }
+            // read but not used
+            "movestogo" | "mate" => {
                 // take the number and throw it away
                 next_number::<i64>(&mut words);
             }
@@ -209,11 +236,22 @@ fn parse_limits<'line>(words: impl Iterator<Item = &'line str>) -> Option<Search
         }
     }
     // no limits given: the engine uses its own
-    if limits.depth.is_some() || limits.nodes.is_some() || limits.time.is_some() {
+    let limits = if limits.depth.is_some() || limits.nodes.is_some() || limits.time.is_some() {
         Some(limits)
     } else {
         None
-    }
+    };
+    Command::Go { limits, clock }
+}
+
+/// The next word as a clock time in milliseconds, taken only if it is a number. A negative
+/// number counts as zero: some GUIs send one when the clock has run out.
+fn next_clock_time<'line>(
+    words: &mut Peekable<impl Iterator<Item = &'line str>>,
+) -> Option<Duration> {
+    let ms = next_number::<i64>(words)?;
+    // max(0) turns a negative number into 0; unsigned_abs makes the i64 a u64
+    Some(Duration::from_millis(ms.max(0).unsigned_abs()))
 }
 
 /// The next word as a number, taken only if it is one: otherwise it stays for the next reader.
