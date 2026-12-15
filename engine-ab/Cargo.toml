@@ -1,0 +1,11 @@
+[package]
+name = "engine-ab"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+board = { path = "../board" }
+engine-api = { path = "../engine-api" }
+
+[dev-dependencies]
+engine-random = { path = "../engine-random" }
