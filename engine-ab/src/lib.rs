@@ -9,7 +9,8 @@ use board::position::Position;
 use engine_api::{Engine, Score, SearchInfo, SearchLimits};
 
 // where the search keeps its best line (Line) or keeps none (NoLine), in line.rs
-mod line;
+// public so the tests can call `minmax`, which names a `LineKeeper`
+pub mod line;
 use line::{Line, LineKeeper, MAX_DEPTH, NoLine};
 
 /// The depth searched when the limits give none (the default limits give only a time).
@@ -81,7 +82,8 @@ impl AbEngine {
     /// `ply` is how many half-moves `pos` is from the root (the root's children are ply 1).
     /// `L` decides whether lines are kept (`Line`) or not (`NoLine`): the scores are the same.
     /// `nodes` goes up by one for every position searched.
-    fn minmax<L: LineKeeper>(
+    /// Public as the fixed reference of the equivalence tests (CE-13).
+    pub fn minmax<L: LineKeeper>(
         pos: &mut Position,
         depth: u32,
         ply: u32,
@@ -126,9 +128,80 @@ impl AbEngine {
         best
     }
 
-    /// The root of the search: every legal move of `pos` searched `depth` half-moves deep (the root
-    /// move counts as one), the best `n` kept. Each entry is a score and its line, the line starting
-    /// with the root move; best first, at most `n` entries, none when `pos` has no legal move.
+    /// The score of `pos` searched `depth` half-moves deep, like `minmax`, without searching moves
+    /// that cannot change the answer. `alpha` is the score the side to move is already sure of
+    /// from an earlier choice, `beta` the score the opponent is already sure of, both from the side
+    /// to move's point of view.
+    /// The score is exact when it is between `alpha` and `beta`. At `alpha` or below, the true
+    /// score is at most the one returned; at `beta` or above, it is at least the one returned.
+    /// `line`, `ply`, `L` and `nodes` are as in `minmax`; the line is the best line only when the
+    /// score is exact.
+    fn alphabeta<L: LineKeeper>(
+        pos: &mut Position,
+        depth: u32,
+        ply: u32,
+        mut alpha: i32,
+        beta: i32,
+        line: &mut L,
+        nodes: &mut u64,
+    ) -> i32 {
+        // one more position looked at
+        *nodes += 1;
+        // this node's best line so far: none yet
+        line.clear();
+
+        // no legal moves: the game is over, whatever depth is left
+        let moves = legal_moves(pos);
+        if moves.is_empty() {
+            return if pos.in_check() {
+                // checkmate: lost for the side to move, less bad the further from the root
+                -(MATE - ply as i32)
+            } else {
+                0 // stalemate: a draw
+            };
+        }
+        if depth == 0 {
+            return Self::evaluate(pos);
+        }
+
+        let mut best = -INFINITY;
+        // where each child writes its best line; on the stack, reused for every child
+        let mut child_line = L::new();
+        for &mv in moves.as_slice() {
+            let undo = pos.make_move(mv);
+            // the child sees the two bounds from the other side: swapped and negated, like its
+            // score
+            let score = -Self::alphabeta(
+                pos,
+                depth - 1,
+                ply + 1,
+                -beta,
+                -alpha,
+                &mut child_line,
+                nodes,
+            );
+            pos.unmake_move(mv, undo);
+            if score > best {
+                best = score;
+                // the new best line: this move, then the child's best line
+                line.set(mv, &child_line);
+                // the side to move is now sure of this score
+                alpha = alpha.max(score);
+                // at least as good as what the opponent is sure of elsewhere: the opponent
+                // never lets the game come here, so the other moves do not matter
+                if score >= beta {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    /// The root of the search: the legal moves of `pos` searched `depth` half-moves deep (the root
+    /// move counts as one) with alpha-beta, the best `n` kept. Each entry is a score and its line,
+    /// the line starting with the root move; best first, at most `n` entries, none when `pos` has
+    /// no legal move. The scores of the entries are exact, the same as `minmax` gives. Between
+    /// moves of the same score, the one that comes first in the move list is kept.
     /// With `NoLine` as `L` no lines are kept: each entry's line is its root move alone.
     /// `nodes` goes up by one for every position searched below the root.
     fn search_root<L: LineKeeper>(
@@ -137,29 +210,52 @@ impl AbEngine {
         depth: u32,
         nodes: &mut u64,
     ) -> Vec<(i32, Vec<Move>)> {
+        // the entries kept so far, best first, never more than n
+        let mut scored: Vec<(i32, Vec<Move>)> = Vec::new();
+        if n == 0 {
+            return scored;
+        }
         // the root move is the first half-move, so its child is searched one less; depth 0 is
         // searched as depth 1, so there is always a move to answer with
         let child_depth = depth.max(1) - 1;
 
         let moves = legal_moves(pos);
-        let mut scored: Vec<(i32, Vec<Move>)> = Vec::new();
         let mut child_line = L::new();
         for &mv in moves.as_slice() {
+            // a move is only worth keeping if it beats the worst of the n kept; until n are
+            // kept, every move is
+            let alpha = if scored.len() == n {
+                scored[n - 1].0
+            } else {
+                -INFINITY
+            };
             let undo = pos.make_move(mv);
-            // the child's score is from the opponent's view: negate it to get the root side's
-            // the root's children are one half-move from the root: ply 1
-            let score = -Self::minmax(pos, child_depth, 1, &mut child_line, nodes);
+            // the child's score is from the opponent's view: negate it to get the root side's.
+            // The root's children are one half-move from the root: ply 1. Nothing bounds the
+            // root's score from above, so a score above alpha is exact
+            let score = -Self::alphabeta(
+                pos,
+                child_depth,
+                1,
+                -INFINITY,
+                -alpha,
+                &mut child_line,
+                nodes,
+            );
             pos.unmake_move(mv, undo);
+            // not better than the worst kept move: it is not among the n best
+            if score <= alpha {
+                continue;
+            }
             // the root move's line: the move, then the child's best line. A Vec here is fine:
             // one per root move, not one per node
             let mut root_line = vec![mv];
             root_line.extend_from_slice(child_line.as_slice());
-            scored.push((score, root_line));
+            // keep the entries best first: after every entry that scores at least as much
+            let at = scored.partition_point(|(kept, _line)| *kept >= score);
+            scored.insert(at, (score, root_line));
+            scored.truncate(n);
         }
-
-        // best first: highest score first
-        scored.sort_by_key(|(score, _line)| -score);
-        scored.truncate(n);
         scored
     }
 

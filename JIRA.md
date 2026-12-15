@@ -7,7 +7,24 @@ Conventions
 - **Bug** = separate issue type, linked to its epic, closed only when a regression test passes.
 - Story points are rough: 1 = an evening, 3 = a few days, 5 = a week.
 
-Order of epics is the order of work.
+The sections below are in the order of work (re-ordered 2026-12-15). The epic labels (E1, E2, ...) are names: they stay with their epics, so they are no longer in numeric order.
+
+New stories have no Jira key yet. They carry a local id (B1, S1, ...) until the issue is created.
+
+## Order of work
+
+| # | Epic | Why here |
+|---|---|---|
+| 1 | E1 – Project setup and tooling | |
+| 2 | E2 – Board and move generation | |
+| 3 | E3 – Engine API, UCI, Lichess | |
+| 4 | E4 – Engine A: goal-oriented search (first version and alpha-beta) | the engine the benchmark is built around |
+| 5 | E9 – Benchmark: matches between engine versions | before any new engine version: it says whether an update is better than the version before it |
+| 6 | E6 – Engine B: self-teaching neural network | core subject; its self-play runs on the benchmark's game runner |
+| 7 | E10 – SDLC loop for Engine A | core subject; improves the A\* search and its heuristic, judged by the benchmark |
+| 8 | E5 – Parallelism | |
+| 9 | E7 – Arena and Elo | what is left of the arena after E9 |
+| 10 | E8 – Write-up and presentation | |
 
 ---
 
@@ -107,11 +124,13 @@ Done when: the random engine completes one rated or casual game on Lichess as a 
 - Configure lichess-bot with the UCI binary
 - Play one game, link it in README
 
+*Not needed for E9: can be done at any time.*
+
 ---
 
 ## E4 – Engine A: goal-oriented search
 
-Every story here ends with: bench signature recorded, puzzle set run, and a 200-game fast match vs the previous version recorded in CHANGELOG.
+The first version and alpha-beta stay here: the engine the benchmark (E9) is built around. The other stories moved on 2026-12-15: CE-14 to E9; CE-20 and CE-21 to E10; CE-16 to CE-19 to the parked list in E10. CE-15 was split: its `bench` is a subtask of B5 and its puzzle suite is B8, both in E9.
 
 **CE-12 Material eval + minimax** (1)
 Done when: fixed-depth search returns a legal move; a test proves depth-3 minimax finds a mate-in-1.
@@ -120,23 +139,154 @@ Done when: fixed-depth search returns a legal move; a test proves depth-3 minima
 - Minimax with depth limit
 - Mate-in-1 test
 
-**CE-13 Alpha-beta** (1)
+**CE-13 Alpha-beta** (1) — *the next step, before E9 (decided 2026-12-15)*
 Done when: same best moves as minimax at fixed depth on 50 positions, with node count reduced (both numbers in CHANGELOG).
 - Alpha-beta
 - Equivalence test vs minimax
 
-**CE-14 Iterative deepening and time control** (3)
-Done when: `go movetime 1000` returns within 1.1 s on 100 positions; `go wtime/btime` never loses on time in a 50-game match.
-- Iterative deepening loop
-- Time manager
-- Stop-flag checks inside search
-- Time-loss test match
+---
 
-**CE-15 Bench command and puzzle suite** (1)
-Done when: `bench` prints a deterministic node count; a mate-in-N EPD suite runs from `cargo test` and reports solved/total.
-- `bench` in the UCI binary
+## E9 – Benchmark: matches between engine versions
+
+Before any new engine version: a way to know whether an update is better than the version before it. Two engines play matches from parameters, every game is saved, and the results are kept per engine version. The same game runner later runs the self-play of Engine B (E6), so it must not depend on which engines play, or on UCI.
+
+**CE-14 Engine A plays by depth and by time over UCI** (3) — *from E4, was "Iterative deepening and time control"*
+Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movetime 1000` returns within 1.1 s on 100 positions; `stop` ends a running search with a legal `bestmove`.
+- `ab` in the UCI binary's list of engines
+- Stop-flag checks inside the search
+- Time limit inside the search (how the search goes deeper under a time limit is decided in this story)
+- Depth and time tests through the UCI binary
+- Clock times (`go wtime/btime`): only if the benchmark (B9) plays games on a clock
+
+**B1 One game between two engines** (3)
+Done when: the `arena` crate plays one game between any two `Engine`s from parameters (who is White, the limits per move, the start position or the opening moves) and returns the result with its reason; tests reach every ending: checkmate, stalemate, the 50-move rule, threefold repetition, insufficient material (the CE-257 rules), and an illegal or missing move, which loses the game.
+- `arena` crate and the game parameters
+- Game loop on the `Engine` trait
+- Result and reason
+- Tests with the random engine and Engine A
+
+**B2 Matches and saved match details** (3)
+Done when: one command plays a match of N games between two engines from parameters (games, limits, openings, each opening with both colors) and saves it: every game with its moves, result, reason and parameters, and the match totals (wins, draws, losses, score); a saved match can be read back and gives the same totals.
+- Match parameters and the opening list
+- Saved format (decided in this story)
+- Match totals
+- Read-back test
+
+**B3 External UCI engines as players** (3)
+Done when: any UCI program plays as an `Engine` through an adapter: the Stockfish exe plays a full match against Engine A (we expect to lose); our own `uci` binary driven through the adapter plays the same moves as the same engine called directly.
+- Stockfish downloaded, its path noted in README
+- Adapter: start the program, `uci` / `isready`, `setoption`, `position` + `go`, read `bestmove`
+- A program that crashes, hangs or sends an illegal move loses the game
+- Test against our own UCI binary
+
+**B4 A solid runner that self-play can reuse** (3)
+Done when: 1,000 fast games in a row finish without a crash, a hang or engine processes left behind; an engine that crashes or hangs loses its game and the match goes on; an interrupted match continues where it stopped; every game hands its full record (positions, moves, result) to the caller, which is what the self-play of E6 needs.
+- Time-outs and clean-up of engine processes
+- Continue an interrupted match
+- Game record handed to the caller
+- 1,000-game test
+
+**B5 Engine version contract** (1)
+Done when: the contract is written down (what identifies a version: name, version number, git tag, saved binary; when a new version is made; what never changes once a version is saved), and the first version follows it: its tag (e.g. `ab-0.1`), its binary (e.g. `engines/ab-0.1.exe`), `id name` showing the version, and the saved binary playing through the adapter (B3).
+- Contract text in PLAN.md
+- Version in the engine's `name`
+- Tag and saved binary of the first version
+- `bench` in the UCI binary: a deterministic node count, recorded with each version (from CE-15)
+
+**B6 Match history by engine version** (3)
+Done when: every match is added to one history, under its two versions and its parameters; nothing is overwritten or counted twice; one command prints all results between two versions, and a rating table of all versions from all games.
+- History store (only ever added to)
+- Results by version
+- Rating table (Elo from all games)
+
+**B7 Opponent ladder, about 300 Elo apart** (3)
+Done when: a fixed list of opponents exists, each one a version under the contract (B5) and about 300 Elo from the next: the random engine at the bottom, Stockfish at fixed strengths above it, our own saved versions and engines by others where a step is missing; a match between each pair of neighbours is in the history and confirms the spacing.
+- Opponent list with the settings of each
+- Neighbour matches
+- Ladder table
+
+**B8 Puzzle suite** (1) — *the puzzle part of CE-15; added to the benchmark on 2026-12-15*
+Done when: a mate-in-N EPD suite runs from one command and from `cargo test`, and reports solved/total for an engine version; the score is saved with the version's other results.
 - EPD loader
-- Puzzle test with threshold
+- Puzzle run with solved/total
+- Puzzle score in the match history (B6)
+
+**B9 The benchmark defined** (3)
+Done when: the exact procedure is written down (how many games; which limits: time, depth or nodes; which openings, with both colors; against which opponents; the puzzle suite (B8); what result counts as "better"); one command runs it for a version against the version before it and against the ladder, adds the results to the history and prints the verdict; run twice on the same version, the two results agree within the stated error.
+- Benchmark definition in PLAN.md
+- One command for the whole benchmark
+- First run on the first version, result in CHANGELOG
+- Repeat run
+
+---
+
+## E6 – Engine B: self-teaching neural network
+
+*Moved up on 2026-12-15: starts when E9 is done. Self-play runs on the E9 game runner, and every iteration is measured with the E9 benchmark.*
+
+**CE-27 Self-play data generator** (3)
+Done when: `selfplay` produces a file of (position features, side to move, game result, search score) from N parallel fast games; throughput recorded.
+- Feature encoding (768 + side + castling)
+- Game loop on the E9 game runner (B4), with random opening moves for diversity
+- Binary output format
+- Parallel generation (when E5 is done; one thread until then)
+
+**CE-28 Training script** (3)
+Done when: `python train.py data.bin` trains a 768→256→32→1 net, prints loss per epoch, and exports `weights.bin`.
+- Data loader
+- Model
+- Training loop
+- Weight export
+
+**CE-29 Rust inference** (3)
+Done when: Rust evaluation of 1,000 positions matches PyTorch output within tolerance; inference cost per position recorded.
+- Weight file loader
+- Forward pass
+- Equivalence test against PyTorch dump
+
+**CE-30 Engine B = search + NN eval** (1)
+Done when: Engine B is selectable in UCI and the arena; plays legal games.
+- Engine B struct wiring NN eval into the shared search
+- UCI option to pick engine/weights
+
+**CE-31 Self-play iteration loop** (5)
+Done when: at least 3 iterations run end to end (generate → train → play); Elo of each iteration vs fixed Engine A recorded; loss curve saved.
+- Iteration script
+- Elo matches per iteration (the E9 benchmark)
+- Curve plots for the write-up
+
+**CE-32 (stretch) Policy head + MCTS** (5)
+Done when: Engine B can search with PUCT using the policy head; compared against alpha-beta + value net.
+
+---
+
+## E10 – SDLC loop for Engine A
+
+The automated system that improves code, from the Nvidia lecture, applied to Engine A: its A\* search and its heuristic. Every change is judged by the benchmark (E9) and recorded in CHANGELOG. It was "future idea 1" in PLAN.md §9; scheduled on 2026-12-15. It is designed only when E9 and E6 are done.
+
+**S1 Design of the SDLC loop** (3)
+Done when: a design note says what one cycle of the loop is (where a change comes from, which tests it has to pass, how the benchmark decides to keep or drop it, what is recorded), and the stories of this epic are written from it.
+- Design note
+- Stories for the loop itself
+
+The Engine A stories below moved here from E4. Each one is a change the loop judges; their order is decided with the design.
+
+**CE-20 A\* mate finder** (5)
+Done when: solves a mate-in-2/3/4 set with a reported solve rate and node counts; documented as a goal-directed search with explicit g, h, and goal test.
+- Node/state representation and priority queue
+- Heuristic (king safety + material)
+- Goal test (checkmate)
+- Puzzle set test
+- Write-up notes
+
+**CE-21 Engine A milestone match** (1)
+Done when: 200 games vs Stockfish at UCI_Elo 1500 recorded, result in README.
+- Tournament run
+- Results table
+
+### Parked: the first breakdown's ideas for Engine A (not scheduled)
+
+Not planned work. Which changes Engine A gets is decided inside the loop; these stay here only so they are not lost.
 
 **CE-16 Move ordering** (3)
 Done when: bench nodes at fixed depth drop measurably vs CE-13; each ordering step logged separately.
@@ -164,19 +314,6 @@ Done when: Elo gain vs CE-18 in a 500-game match.
 - King safety
 - Pawn structure
 
-**CE-20 A\* mate finder** (5)
-Done when: solves a mate-in-2/3/4 set with a reported solve rate and node counts; documented as a goal-directed search with explicit g, h, and goal test.
-- Node/state representation and priority queue
-- Heuristic (king safety + material)
-- Goal test (checkmate)
-- Puzzle set test
-- Write-up notes
-
-**CE-21 Engine A milestone match** (1)
-Done when: 200 games vs Stockfish at UCI_Elo 1500 recorded, result in README.
-- Tournament run
-- Results table
-
 ---
 
 ## E5 – Parallelism
@@ -201,7 +338,7 @@ Done when: search runs on 1/2/4/8 threads; no crashes or illegal moves in 500 ga
 
 **CE-25 Parallel tournament runner** (3)
 Done when: the arena plays N games across T threads and prints a results table; wall time scales with T.
-- Game runner
+- Game runner (the one from E9)
 - Thread pool over games
 - Results aggregation
 
@@ -210,51 +347,15 @@ Done when: final table of nodes/sec, time-to-depth, Elo at 1/2/4/8 threads, with
 
 ---
 
-## E6 – Engine B: self-teaching neural network
-
-**CE-27 Self-play data generator** (3)
-Done when: `selfplay` produces a file of (position features, side to move, game result, search score) from N parallel fast games; throughput recorded.
-- Feature encoding (768 + side + castling)
-- Game loop with random opening moves for diversity
-- Binary output format
-- Parallel generation (reuses E5 thread pool)
-
-**CE-28 Training script** (3)
-Done when: `python train.py data.bin` trains a 768→256→32→1 net, prints loss per epoch, and exports `weights.bin`.
-- Data loader
-- Model
-- Training loop
-- Weight export
-
-**CE-29 Rust inference** (3)
-Done when: Rust evaluation of 1,000 positions matches PyTorch output within tolerance; inference cost per position recorded.
-- Weight file loader
-- Forward pass
-- Equivalence test against PyTorch dump
-
-**CE-30 Engine B = search + NN eval** (1)
-Done when: Engine B is selectable in UCI and the arena; plays legal games.
-- Engine B struct wiring NN eval into the shared search
-- UCI option to pick engine/weights
-
-**CE-31 Self-play iteration loop** (5)
-Done when: at least 3 iterations run end to end (generate → train → play); Elo of each iteration vs fixed Engine A recorded; loss curve saved.
-- Iteration script
-- Elo matches per iteration
-- Curve plots for the write-up
-
-**CE-32 (stretch) Policy head + MCTS** (5)
-Done when: Engine B can search with PUCT using the policy head; compared against alpha-beta + value net.
-
----
-
 ## E7 – Arena and Elo
 
-**CE-33 Arena CLI** (3)
-Done when: `arena play`, `arena analyze <fen>`, `arena bestmoves <fen> --n 3`, `arena tournament`, `arena elo` all work and are documented.
+*Matches, the match history and the rating table moved to E9 on 2026-12-15. What is left:*
 
-**CE-34 Elo pipeline** (3)
-Done when: a script runs cutechess-cli matches vs Stockfish at several UCI_Elo settings and Ordo/bayeselo produces a rating table for all engines.
+**CE-33 Arena CLI** (3)
+Done when: `arena play` (a person against an engine), `arena analyze <fen>` and `arena bestmoves <fen> --n 3` work and are documented. (`arena tournament` and `arena elo` are B2 and B6 in E9.)
+
+**CE-34 Elo pipeline** (3) — *now a cross-check of E9*
+Done when: a script runs cutechess-cli matches vs Stockfish at several UCI_Elo settings and Ordo/bayeselo produces a rating table for all engines; the table agrees with the E9 rating table within its error.
 
 **CE-35 (optional) UI** (5)
 Decide after E5. Done when: a person can play either engine from a board.
