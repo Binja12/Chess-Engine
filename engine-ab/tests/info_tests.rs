@@ -2,8 +2,8 @@
 //!
 //! **What is tested.** `AbEngine` asked for its best moves in the two ways the `Engine` trait
 //! offers, `get_moves` and `get_moves_with_info`, at fixed depths: the limits name a depth and
-//! nothing else, so no time limit cuts a search short. The run flag is set to `true` before every
-//! search, as the trait asks of the caller.
+//! nothing else, so no time limit cuts a search short. No test here touches the run flag: a new
+//! engine is ready to search, and a search that ends by itself leaves it so.
 //! - both ways give the same moves in the same order, at depth 1, 2 and 3, for 1 move, 3 moves
 //!   and more moves than the position has, whichever way is asked first;
 //! - a search that has an answer reports at least once, and its last report describes the answer:
@@ -23,8 +23,6 @@
 //! not at the position.
 //!
 //! Run only these tests with `cargo test -p engine-ab --test info_tests`.
-
-use std::sync::atomic::Ordering;
 
 use board::movegen::legal_moves;
 use board::moves::Move;
@@ -187,26 +185,18 @@ fn board_text(pos: &Position) -> String {
         .to_string()
 }
 
-/// Sets the engine's run flag to `true`, as the caller must before every search.
-fn allow_search(engine: &AbEngine) {
-    engine.run_flag().store(true, Ordering::Relaxed);
-}
-
-/// Asks with `get_moves`, the run flag set first.
+/// Asks with `get_moves`.
 fn ask(engine: &mut AbEngine, pos: &Position, n: usize, limits: Option<SearchLimits>) -> Vec<Move> {
-    allow_search(engine);
     engine.get_moves(pos, n, limits)
 }
 
-/// Asks with `get_moves_with_info`, the run flag set first. Gives the moves and every report, in
-/// the order they came.
+/// Asks with `get_moves_with_info`. Gives the moves and every report, in the order they came.
 fn ask_with_info(
     engine: &mut AbEngine,
     pos: &Position,
     n: usize,
     limits: Option<SearchLimits>,
 ) -> (Vec<Move>, Vec<SearchInfo>) {
-    allow_search(engine);
     let mut reports = Vec::new();
     let answer = engine.get_moves_with_info(pos, n, limits, &mut |info: &SearchInfo| {
         reports.push(info.clone())

@@ -16,10 +16,12 @@
 //! - `go nodes 5000` ends by itself within 2 s with a legal `bestmove`, and no `info` line says
 //!   more than 5000 nodes; `go depth 2 nodes 1000000` ends at depth 2; `go nodes 2000` twice in
 //!   the same position gives the same `bestmove` and the same last `info` line (depth, nodes,
-//!   moves).
-//!
-//! Not tested: a clock that leaves no time for the move (the rule gives zero). Left out on
-//! purpose on 2026-12-16: the search can then miss its stop and run on.
+//!   moves);
+//! - a `stop` that comes right behind its `go` is not missed: `go depth 60` and `stop` sent back
+//!   to back answer with one legal `bestmove` within 2 s, 20 times in a row, on several positions;
+//! - a clock that leaves no time for the move (the rule gives zero) still gets a legal `bestmove`,
+//!   within 1 s, 10 times in a row;
+//! - after a search that was stopped that early, or had no time, the next `go` searches normally.
 //!
 //! **Timing.** These tests measure real time, from just before a command is written to the
 //! binary until its answer has been read.
@@ -43,6 +45,16 @@ const LATE: Duration = Duration::from_millis(100);
 
 /// How long after a `stop` the `bestmove` may take.
 const STOPS_WITHIN: Duration = Duration::from_secs(1);
+
+/// How long after a `go` with a `stop` right behind it the `bestmove` may take.
+const EARLY_STOP_WITHIN: Duration = Duration::from_secs(2);
+
+/// How long after a `go` whose clock leaves no time for the move the `bestmove` may take.
+const NO_TIME_WITHIN: Duration = Duration::from_secs(1);
+
+/// A `go` with a clock that leaves no time for the move, for either side: 5000 / 10 - 1000 - 50
+/// is below zero, so the move's time is zero.
+const GO_WITHOUT_TIME: &str = "go wtime 5000 btime 5000 winc 1000 binc 1000";
 
 /// Kiwipete (perft position 2): a busy middlegame position, 48 legal moves.
 const KIWIPETE: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -156,6 +168,31 @@ impl EngineProcess {
         self.send(command);
         let lines = self.read_until("bestmove");
         (lines, started.elapsed())
+    }
+
+    /// Sends `go` and `stop` back to back, with nothing between the two lines, and waits for the
+    /// `bestmove`. Returns the lines up to it, and the time from just before the two lines were
+    /// sent until the `bestmove` arrived.
+    fn until_bestmove_stopped_at_once(&mut self, go: &str) -> (Vec<String>, Duration) {
+        let started = Instant::now();
+        let input = self.input.as_mut().expect("the input is still open");
+        write!(input, "{go}\nstop\n").expect("the engine reads its input");
+        input.flush().expect("the engine reads its input");
+        let lines = self.read_until("bestmove");
+        (lines, started.elapsed())
+    }
+
+    /// Sends `isready` and waits for `readyok`. Fails when a `bestmove` line comes before it:
+    /// the search that just answered must not answer twice. `context` names the search in the
+    /// failure message.
+    fn no_second_bestmove(&mut self, context: &str) {
+        self.send("isready");
+        let after = self.read_until("readyok");
+        assert_eq!(
+            bestmoves(&after),
+            0,
+            "{context}: a second bestmove: {after:?}"
+        );
     }
 
     /// Sends `quit` and waits for the process to end, which must be successfully. Fails after
@@ -513,6 +550,94 @@ fn go_nodes_twice_gives_the_same_answer() {
             moves_of(second_info),
             "{command} twice, in {fen}: the moves of {first_info:?} and {second_info:?}"
         );
+        engine.quit();
+    }
+}
+
+// 12. a `stop` right behind its `go` is not missed: `go depth 60` and `stop` sent back to back
+//     answer with a legal `bestmove` within 2 s, and only one, 20 times in a row in one process,
+//     on every kind of position
+#[test]
+fn a_stop_right_behind_its_go_ends_the_search() {
+    let context = "go depth 60 with stop right behind it";
+    for fen in POSITIONS {
+        let mut engine = EngineProcess::start_ab_in(fen);
+        for round in 1..=20 {
+            let (answer, elapsed) = engine.until_bestmove_stopped_at_once("go depth 60");
+            legal_bestmove(&answer, fen, context);
+            assert!(
+                elapsed <= EARLY_STOP_WITHIN,
+                "{context}, round {round}: the bestmove came after {elapsed:?}, in {fen}"
+            );
+            engine.no_second_bestmove(&format!("{context}, round {round}, in {fen}"));
+        }
+        engine.quit();
+    }
+}
+
+// 13. a clock that leaves no time for the move: with 5 s and an increment of 1 s the move's time
+//     is 5000 / 10 - 1000 - 50, below zero, so zero. The `go` still answers with a legal
+//     `bestmove`, and only one, within 1 s, 10 times in a row in one process, with White and with
+//     Black to move
+#[test]
+fn go_with_a_clock_that_leaves_no_time_still_answers() {
+    for fen in POSITIONS {
+        let mut engine = EngineProcess::start_ab_in(fen);
+        for round in 1..=10 {
+            let (answer, elapsed) = engine.until_bestmove(GO_WITHOUT_TIME);
+            legal_bestmove(&answer, fen, GO_WITHOUT_TIME);
+            assert!(
+                elapsed <= NO_TIME_WITHIN,
+                "{GO_WITHOUT_TIME}, round {round}: the bestmove came after {elapsed:?}, in {fen}"
+            );
+            engine.no_second_bestmove(&format!("{GO_WITHOUT_TIME}, round {round}, in {fen}"));
+        }
+        engine.quit();
+    }
+}
+
+// 14. after a search stopped right behind its `go`, the next `go` searches normally: `go depth 2`
+//     ends by itself with a last `info` line of depth 2 and a legal `bestmove`, each time
+#[test]
+fn a_new_search_runs_after_a_stop_right_behind_its_go() {
+    let context = "go depth 2 after a stop right behind a go";
+    for fen in [START_FEN, KIWIPETE, ENDGAME] {
+        let mut engine = EngineProcess::start_ab_in(fen);
+        for _ in 0..5 {
+            let (answer, _) = engine.until_bestmove_stopped_at_once("go depth 60");
+            legal_bestmove(&answer, fen, "go depth 60 with stop right behind it");
+
+            let (answer, _) = engine.until_bestmove("go depth 2");
+            legal_bestmove(&answer, fen, context);
+            let info = last_info(&answer, context);
+            assert!(
+                info.starts_with("info depth 2 "),
+                "{context}, in {fen}: {answer:?}"
+            );
+        }
+        engine.quit();
+    }
+}
+
+// 15. after a `go` whose clock left no time, the next `go` searches normally: `go depth 2` ends
+//     by itself with a last `info` line of depth 2 and a legal `bestmove`, each time
+#[test]
+fn a_new_search_runs_after_a_go_without_time() {
+    let context = "go depth 2 after a go without time";
+    for fen in [START_FEN, KIWIPETE, AFTER_E4] {
+        let mut engine = EngineProcess::start_ab_in(fen);
+        for _ in 0..5 {
+            let (answer, _) = engine.until_bestmove(GO_WITHOUT_TIME);
+            legal_bestmove(&answer, fen, GO_WITHOUT_TIME);
+
+            let (answer, _) = engine.until_bestmove("go depth 2");
+            legal_bestmove(&answer, fen, context);
+            let info = last_info(&answer, context);
+            assert!(
+                info.starts_with("info depth 2 "),
+                "{context}, in {fen}: {answer:?}"
+            );
+        }
         engine.quit();
     }
 }

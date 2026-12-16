@@ -2,9 +2,14 @@
 //!
 //! **What is tested.** `AbEngine` through the `Engine` trait, asked for its best moves with every
 //! kind of limit, and stopped through its run flag while it searches.
-//! - the run flag: the engine raises it itself when a search starts, so a new engine searches
-//!   without the caller touching the flag, and a flag lowered before the call stops nothing;
-//!   lowering it while a search runs ends that search promptly, and the next search runs again;
+//! - the run flag is the caller's to write: a new engine's flag is up, so it searches without the
+//!   caller touching the flag; a search leaves the flag as it found it, up after a search that
+//!   ended by itself and down after one that the flag ended;
+//! - a flag lowered before a search is obeyed: that search returns at once, whatever its limits,
+//!   with the first legal moves in move generation order and one report, with depth 0; so does
+//!   every search after it, until the caller raises the flag, and then the next search runs
+//!   normally;
+//! - lowering the flag while a search runs ends that search promptly;
 //! - the reports: one per finished depth, the depths 1, 2, 3, ... in order, the nodes never going
 //!   down, every line starting with a legal move, and the last report describing the answer;
 //! - a depth limit: the last report names that depth;
@@ -66,6 +71,9 @@ const LATE: Duration = Duration::from_millis(100);
 
 /// How long after the run flag was lowered a search may take to return.
 const STOPS_WITHIN: Duration = Duration::from_secs(1);
+
+/// How long a search that finds its run flag down may take to return.
+const AT_ONCE: Duration = Duration::from_millis(100);
 
 /// How long a test lets a search run before it lowers the run flag from outside.
 const BEFORE_STOP: Duration = Duration::from_millis(100);
@@ -296,10 +304,12 @@ struct Search {
     reports: Vec<SearchInfo>,
     /// The run flag as each report found it.
     flag_at_reports: Vec<bool>,
+    /// The run flag as the search left it.
+    flag_after: bool,
     /// How long the call took.
     elapsed: Duration,
-    /// How long after the run flag was lowered the call returned; `None` when the test never
-    /// lowered it.
+    /// How long after the run flag was lowered the call returned; `None` when the test did not
+    /// lower it while the search ran.
     after_stop: Option<Duration>,
     /// The engine, for the next search.
     engine: AbEngine,
@@ -326,8 +336,8 @@ impl Search {
 }
 
 /// Asks `engine` for its `n` best moves in `pos` with `get_moves_with_info`, guarded against a
-/// search that does not return, and doing `stop` to the run flag meanwhile. The test does not
-/// touch the run flag before the call.
+/// search that does not return, and doing `stop` to the run flag meanwhile. The search finds the
+/// run flag as the engine came: this function writes it only as `stop` says.
 fn search(
     engine: AbEngine,
     pos: &Position,
@@ -367,6 +377,7 @@ fn search(
         answer,
         reports,
         flag_at_reports,
+        flag_after: done.engine.run_flag().load(Ordering::Relaxed),
         elapsed: done.elapsed,
         after_stop: done
             .after_stop
@@ -486,6 +497,35 @@ fn assert_stopped_promptly(search: &Search) {
     );
 }
 
+/// A new engine whose run flag the caller has lowered.
+fn engine_with_its_flag_down() -> AbEngine {
+    let engine = AbEngine::new();
+    engine.run_flag().store(false, Ordering::Relaxed);
+    engine
+}
+
+/// Panics unless the search of `pos` for `n` moves answered as a search that finds its run flag
+/// down must: within `AT_ONCE`, with the first legal moves in move generation order and one
+/// report, with depth 0 (no moves and no report without a legal move), the run flag still down
+/// afterwards.
+fn assert_returned_at_once(search: &Search, pos: &Position, n: usize) {
+    let context = &search.context;
+    assert!(
+        search.elapsed <= AT_ONCE,
+        "{context}: with the run flag down, returned after {:?}",
+        search.elapsed
+    );
+    let last = assert_answers_as_reported(search, pos, n);
+    assert_eq!(
+        last, 0,
+        "{context}: the last reported depth of a search that found the run flag down"
+    );
+    assert!(
+        !search.flag_after,
+        "{context}: the run flag is up after a search that found it down"
+    );
+}
+
 /// Panics unless every report of the search names at most `n_nodes` nodes.
 fn assert_within_its_nodes(search: &Search, n_nodes: u64) {
     let nodes: Vec<u64> = search.reports.iter().map(|info| info.nodes).collect();
@@ -532,24 +572,31 @@ fn assert_same_first_move_as_its_depth(search: &Search, pos: &Position) {
     );
 }
 
-// 1. a new engine's run flag is down, and it searches all the same: the caller does not raise
-//    the flag, every report finds it raised, and the answer is the one of an engine whose flag
-//    the caller raised first
+// 1. a new engine is ready to search: its run flag is up, from `new` and from `default`, and it
+//    searches without the caller touching the flag. Every report finds the flag up, it is still
+//    up afterwards, and the answer is the one of an engine whose flag the caller raised first
 #[test]
-fn a_new_engine_searches_without_the_caller_raising_the_flag() {
+fn a_new_engine_is_ready_to_search() {
+    assert!(
+        AbEngine::new().run_flag().load(Ordering::Relaxed),
+        "the run flag of a new engine is down"
+    );
+    assert!(
+        AbEngine::default().run_flag().load(Ordering::Relaxed),
+        "the run flag of a default engine is down"
+    );
     for (name, pos) in positions() {
-        let engine = AbEngine::new();
-        assert!(
-            !engine.run_flag().load(Ordering::Relaxed),
-            "{name}: the run flag of a new engine is up"
-        );
-        let untouched = search(engine, &pos, 3, Some(depth_only(3)), Stop::Never);
+        let untouched = search(AbEngine::new(), &pos, 3, Some(depth_only(3)), Stop::Never);
         assert_answers_as_reported(&untouched, &pos, 3);
         assert_eq!(untouched.last_depth(), 3, "{name}: the last reported depth");
         assert!(
             untouched.flag_at_reports.iter().all(|&up| up),
             "{name}: the run flag at each report: {:?}",
             untouched.flag_at_reports
+        );
+        assert!(
+            untouched.flag_after,
+            "{name}: the run flag is down after the search"
         );
 
         let raised_first = AbEngine::new();
@@ -563,30 +610,44 @@ fn a_new_engine_searches_without_the_caller_raising_the_flag() {
     }
 }
 
-// 2. a run flag the caller lowered before the call stops nothing: a search to a depth still
-//    reports every depth up to it, and a search with a time still uses its time
+// 2. a run flag the caller lowered before the search is obeyed: the search returns within 100 ms
+//    whatever its limits (none, a depth out of reach, a long time, nodes out of reach), with the
+//    first legal moves in move generation order, as many as asked for, and one report, with
+//    depth 0; without a legal move, with no moves and no report. The flag is still down afterwards
 #[test]
-fn a_flag_lowered_before_the_call_does_not_stop_the_search() {
-    for (name, pos) in positions() {
-        let engine = AbEngine::new();
-        // raised and lowered again: lowered by the caller, not only never raised
-        engine.run_flag().store(true, Ordering::Relaxed);
-        engine.run_flag().store(false, Ordering::Relaxed);
-        let to_depth = search(engine, &pos, 1, Some(depth_only(3)), Stop::Never);
-        assert_answers_as_reported(&to_depth, &pos, 1);
-        assert_eq!(to_depth.last_depth(), 3, "{name}: the last reported depth");
-        assert!(
-            to_depth.flag_at_reports.iter().all(|&up| up),
-            "{name}: the run flag at each report: {:?}",
-            to_depth.flag_at_reports
-        );
+fn a_flag_lowered_before_the_search_is_obeyed() {
+    let all_limits = [
+        no_limit(),
+        depth_only(OUT_OF_REACH),
+        time_only(5000),
+        nodes_only(NODES_OUT_OF_REACH),
+    ];
+    for (_, pos) in positions() {
+        let more_than_legal = legal(&pos).len() + 1;
+        for limits in all_limits {
+            for n in [1, 3, more_than_legal] {
+                let found = search(
+                    engine_with_its_flag_down(),
+                    &pos,
+                    n,
+                    Some(limits),
+                    Stop::Never,
+                );
+                assert_returned_at_once(&found, &pos, n);
+            }
+        }
     }
-    for (_, pos) in busy_positions() {
-        let engine = AbEngine::new();
-        engine.run_flag().store(false, Ordering::Relaxed);
-        let timed = search(engine, &pos, 1, Some(time_only(150)), Stop::Never);
-        assert_answers_as_reported(&timed, &pos, 1);
-        assert_not_early(&timed, Duration::from_millis(150));
+    for (_, pos) in positions_without_a_move() {
+        for limits in all_limits {
+            let found = search(
+                engine_with_its_flag_down(),
+                &pos,
+                1,
+                Some(limits),
+                Stop::Never,
+            );
+            assert_returned_at_once(&found, &pos, 1);
+        }
     }
 }
 
@@ -775,31 +836,43 @@ fn lowering_the_flag_from_a_report_ends_the_search() {
     }
 }
 
-// 12. after a search that the run flag ended, the same engine searches again without the caller
-//     raising the flag: the next search finishes its depth, and answers like a new engine
+// 12. after a search that the run flag ended, the flag stays down until the caller raises it:
+//     the next search on the same engine returns at once, and once the caller has raised the
+//     flag the search after that finishes its depth and answers like a new engine. The same
+//     whether the flag was lowered from outside or from inside a report
 #[test]
-fn a_new_search_runs_after_a_stopped_one() {
+fn a_stopped_engine_searches_again_once_the_caller_raises_the_flag() {
     for (name, pos) in positions() {
-        let stopped = search(
-            AbEngine::new(),
-            &pos,
-            1,
-            Some(no_limit()),
-            Stop::After(BEFORE_STOP),
-        );
-        assert_stopped_promptly(&stopped);
-        let again = search(stopped.engine, &pos, 3, Some(depth_only(3)), Stop::Never);
-        let last = assert_answers_as_reported(&again, &pos, 3);
-        assert_eq!(
-            last, 3,
-            "{name}: the last reported depth after a stopped search"
-        );
-        let fresh = search(AbEngine::new(), &pos, 3, Some(depth_only(3)), Stop::Never);
-        assert_eq!(
-            texts(&again.answer),
-            texts(&fresh.answer),
-            "{name}: after a stopped search (left) against a new engine (right)"
-        );
+        for stop in [Stop::After(BEFORE_STOP), Stop::AtReport(1)] {
+            let stopped = search(AbEngine::new(), &pos, 1, Some(no_limit()), stop);
+            assert_stopped_promptly(&stopped);
+
+            let still_stopped = search(stopped.engine, &pos, 3, Some(depth_only(3)), Stop::Never);
+            assert_returned_at_once(&still_stopped, &pos, 3);
+
+            still_stopped
+                .engine
+                .run_flag()
+                .store(true, Ordering::Relaxed);
+            let again = search(
+                still_stopped.engine,
+                &pos,
+                3,
+                Some(depth_only(3)),
+                Stop::Never,
+            );
+            let last = assert_answers_as_reported(&again, &pos, 3);
+            assert_eq!(
+                last, 3,
+                "{name}, {stop:?}: the last reported depth once the flag was raised again"
+            );
+            let fresh = search(AbEngine::new(), &pos, 3, Some(depth_only(3)), Stop::Never);
+            assert_eq!(
+                texts(&again.answer),
+                texts(&fresh.answer),
+                "{name}, {stop:?}: after a stopped search (left) against a new engine (right)"
+            );
+        }
     }
 }
 
@@ -1383,5 +1456,134 @@ fn no_node_limit_searches_like_a_node_limit_out_of_reach() {
             "{name}: the reports with no node limit (left) against a node limit out of reach \
              (right)"
         );
+    }
+}
+
+// 35. a search that ends by itself leaves the run flag up: after a depth, a time, a time of zero,
+//     a node limit, too few nodes for depth 1, and in a position without a legal move, the flag
+//     is up at every report and afterwards; the same through `get_moves`
+#[test]
+fn a_search_that_ends_by_itself_leaves_the_flag_up() {
+    let all_limits = [
+        depth_only(2),
+        time_only(100),
+        time_only(0),
+        limits(Some(2), Some(5000)),
+        nodes_only(2_000),
+        nodes_only(0),
+    ];
+    let mut all_positions = positions();
+    all_positions.extend(positions_without_a_move());
+    for (name, pos) in all_positions {
+        for limits in all_limits {
+            let found = search(AbEngine::new(), &pos, 1, Some(limits), Stop::Never);
+            assert_answers_as_reported(&found, &pos, 1);
+            assert!(
+                found.flag_at_reports.iter().all(|&up| up),
+                "{name}, {limits:?}: the run flag at each report: {:?}",
+                found.flag_at_reports
+            );
+            assert!(
+                found.flag_after,
+                "{name}, {limits:?}: the run flag is down after a search that ended by itself"
+            );
+        }
+
+        let searched = pos.clone();
+        let context = format!("get_moves, depth 2, in {}", pos.to_fen());
+        let done = guarded(AbEngine::new(), None, &context, move |engine| {
+            engine.get_moves(&searched, 1, Some(depth_only(2)))
+        });
+        assert!(
+            done.engine.run_flag().load(Ordering::Relaxed),
+            "{name}: the run flag is down after get_moves ended by itself"
+        );
+    }
+}
+
+// 36. a search that the run flag ended leaves the flag down, whether it was lowered from outside
+//     or from inside a report, and whatever limits the search had left
+#[test]
+fn a_search_ended_by_the_flag_leaves_the_flag_down() {
+    for (name, pos) in positions() {
+        for stop in [Stop::After(BEFORE_STOP), Stop::AtReport(1)] {
+            for limits in [no_limit(), limits(Some(OUT_OF_REACH), Some(5000))] {
+                let stopped = search(AbEngine::new(), &pos, 1, Some(limits), stop);
+                assert_stopped_promptly(&stopped);
+                assert_answers_as_reported(&stopped, &pos, 1);
+                assert!(
+                    !stopped.flag_after,
+                    "{name}, {limits:?}, {stop:?}: the run flag is up after a search that it \
+                     ended"
+                );
+            }
+        }
+    }
+}
+
+// 37. a flag lowered before an engine's first search stays lowered until the caller raises it:
+//     two searches in a row return at once, and after the caller has raised the flag the next
+//     one finishes depth 2, leaves the flag up and answers like a new engine
+#[test]
+fn a_lowered_flag_stays_lowered_until_the_caller_raises_it() {
+    for (name, pos) in positions() {
+        let first = search(
+            engine_with_its_flag_down(),
+            &pos,
+            3,
+            Some(no_limit()),
+            Stop::Never,
+        );
+        assert_returned_at_once(&first, &pos, 3);
+        let second = search(first.engine, &pos, 3, Some(depth_only(2)), Stop::Never);
+        assert_returned_at_once(&second, &pos, 3);
+
+        second.engine.run_flag().store(true, Ordering::Relaxed);
+        let raised = search(second.engine, &pos, 3, Some(depth_only(2)), Stop::Never);
+        let last = assert_answers_as_reported(&raised, &pos, 3);
+        assert_eq!(
+            last, 2,
+            "{name}: the last reported depth once the flag was raised"
+        );
+        assert!(
+            raised.flag_after,
+            "{name}: the run flag is down after the search that followed the raise"
+        );
+        let fresh = search(AbEngine::new(), &pos, 3, Some(depth_only(2)), Stop::Never);
+        assert_eq!(
+            texts(&raised.answer),
+            texts(&fresh.answer),
+            "{name}: after the flag was raised (left) against a new engine (right)"
+        );
+    }
+}
+
+// 38. a flag lowered before the search, through `get_moves`: the same first legal moves in move
+//     generation order, at once, and the flag is still down afterwards
+#[test]
+fn a_flag_lowered_before_the_search_is_obeyed_through_get_moves() {
+    for (name, pos) in positions() {
+        let allowed = legal(&pos);
+        for n in [1, 3, allowed.len() + 1] {
+            let searched = pos.clone();
+            let context = format!("get_moves, flag down, {n} asked, in {}", pos.to_fen());
+            let done = guarded(engine_with_its_flag_down(), None, &context, move |engine| {
+                engine.get_moves(&searched, n, Some(no_limit()))
+            });
+            assert_eq!(
+                texts(&done.result),
+                texts(&allowed[..n.min(allowed.len())]),
+                "{name}, {n} asked: get_moves (left) against the first legal moves (right)"
+            );
+            assert!(
+                done.elapsed <= AT_ONCE,
+                "{name}, {n} asked: returned after {:?}",
+                done.elapsed
+            );
+            assert!(
+                !done.engine.run_flag().load(Ordering::Relaxed),
+                "{name}, {n} asked: the run flag is up after get_moves found it down"
+            );
+        }
     }
 }

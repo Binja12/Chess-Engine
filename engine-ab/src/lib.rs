@@ -35,8 +35,8 @@ const INFINITY: i32 = 2_000_000;
 pub struct AbEngine {
     /// The limits from `set_limits`, the default ones until it is called.
     limits: SearchLimits,
-    /// `true` while the search may go on: the engine raises it when a search starts, and the
-    /// caller lowers it to stop that search.
+    /// `true` while a search may go on. Only the caller writes it: `false` to stop a search,
+    /// `true` again before the next one. The engine only reads it.
     run_flag: Arc<AtomicBool>,
 }
 
@@ -45,8 +45,8 @@ impl AbEngine {
     pub fn new() -> AbEngine {
         AbEngine {
             limits: SearchLimits::default(),
-            // not searching: a search raises it when it starts
-            run_flag: Arc::new(AtomicBool::new(false)),
+            // up from the start: a new engine can search without the caller touching the flag
+            run_flag: Arc::new(AtomicBool::new(true)),
         }
     }
 }

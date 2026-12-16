@@ -1,7 +1,6 @@
 //! The search the engine plays with: alpha-beta, one depth after another, until the depth is
 //! done, the time is over or the run flag is lowered.
 
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use board::movegen::legal_moves;
@@ -169,8 +168,8 @@ impl AbEngine {
     /// - the positions in the limits are used up (the node limit);
     /// - the run flag is lowered.
     ///
-    /// The limits are `limits`, or the ones from `set_limits` when `limits` is `None`. The run
-    /// flag is raised first, so the search runs whatever the flag was before.
+    /// The limits are `limits`, or the ones from `set_limits` when `limits` is `None`. The search
+    /// only reads the run flag: when the flag is already down, it ends before depth 1.
     ///
     /// The answer is the one of the last depth that was finished: a depth that was cut off has
     /// none. When not even depth 1 was finished, it is the first `n` legal moves as the board
@@ -186,8 +185,6 @@ impl AbEngine {
         report: &mut dyn FnMut(&SearchInfo),
     ) -> Vec<Move> {
         let started = Instant::now();
-        // a search starts: it may run until someone lowers the flag
-        self.run_flag.store(true, Ordering::Relaxed);
         let limits = limits.unwrap_or(self.limits);
         let last_depth = limits
             .depth
