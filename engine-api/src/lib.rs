@@ -115,8 +115,10 @@ pub trait Engine: Send {
     /// caller keeps one and can stop a search that runs on another thread, where the engine
     /// itself is out of reach.
     ///
-    /// The caller writes the flag and the engine only reads it: the caller sets it to `true`
-    /// before a search and to `false` to stop one.
+    /// An engine that searches raises the flag itself when a search starts (in `get_moves` and
+    /// `get_moves_with_info`), so a caller never has to; the caller only sets it to `false`, to
+    /// stop the search that runs. An engine that answers at once (the random engine) never
+    /// touches it.
     fn run_flag(&self) -> Arc<AtomicBool>;
 
     /// The settings this engine offers. None, unless an engine has its own.
@@ -154,8 +156,8 @@ pub trait Engine: Send {
     /// (e.g. once per finished depth). The last report describes the answer: its line starts with
     /// the best move.
     ///
-    /// The search returns as soon as it sees the run flag (`run_flag`) at `false`, also when it
-    /// was `false` from the start. A stopped search answers like a finished one, with its best
+    /// The search raises the run flag (`run_flag`) when it starts, and returns as soon as it sees
+    /// it at `false` after that. A stopped search answers like a finished one, with its best
     /// moves so far: never an empty list when `pos` has a legal move.
     fn get_moves_with_info(
         &mut self,

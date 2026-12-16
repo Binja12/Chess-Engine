@@ -1,11 +1,12 @@
-//! The `uci` binary: the engine named on the command line (`uci random`, or the random engine
-//! when no name is given), speaking UCI on stdin and stdout. Chess GUIs (Cute Chess) and
+//! The `uci` binary: the engine named on the command line (`uci random` or `uci ab`, or the random
+//! engine when no name is given), speaking UCI on stdin and stdout. Chess GUIs (Cute Chess) and
 //! lichess-bot start it and talk to it through pipes.
 
 use std::io::{self, BufReader};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use engine_ab::AbEngine;
 use engine_api::Engine;
 use engine_random::RandomEngine;
 
@@ -15,7 +16,7 @@ type MakeEngine = fn() -> Box<dyn Engine>;
 
 /// The engines this binary can run: the name each one is called by on the command line, and the
 /// function that makes it. A new engine is one more line here.
-const ENGINES: [(&str, MakeEngine); 1] = [("random", random_engine)];
+const ENGINES: [(&str, MakeEngine); 2] = [("random", random_engine), ("ab", ab_engine)];
 
 /// The engine run when no name is given.
 const DEFAULT_ENGINE: &str = "random";
@@ -63,6 +64,11 @@ fn engine_named(name: &str) -> Option<Box<dyn Engine>> {
 /// A new random engine, seeded from the clock so that every run plays different moves.
 fn random_engine() -> Box<dyn Engine> {
     Box::new(RandomEngine::new(clock_seed()))
+}
+
+/// A new Engine A (alpha-beta search, material evaluation).
+fn ab_engine() -> Box<dyn Engine> {
+    Box::new(AbEngine::new())
 }
 
 /// The nanoseconds since 1970, or 0 if the clock is set before that: a seed that differs from
