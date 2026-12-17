@@ -8,8 +8,10 @@
 //!   have the same score, any of them is accepted;
 //! - `get_moves` and `get_moves_with_info` both pass that check;
 //! - the score the engine reports, when it is in centipawns, is the reference's highest score;
-//! - fewer positions searched: on every position the engine reports no more positions than the
-//!   reference searched, and over the 50 positions together strictly fewer.
+//! - fewer positions searched: the engine searches depth 1, then 2, then 3, and its reported
+//!   positions count all three, so they are compared with the positions the reference searches at
+//!   depths 1, 2 and 3 together. On every position the engine reports no more than that, and over
+//!   the 50 positions together strictly fewer.
 //!
 //! **The 50 positions** are the same on every run: the 6 perft reference positions, hand-written
 //! edge cases (few legal moves, one legal move, in check, Black to move, mates in one and two, a
@@ -20,7 +22,8 @@
 //!
 //! Run only these tests with `cargo test -p engine-ab --test equivalence_tests`.
 //!
-//! **The two node counts for `CHANGELOG.md`** are printed by the node-count test. To see them:
+//! **The two node counts for `CHANGELOG.md`** (the reference's positions at depths 1, 2 and 3
+//! together, and the engine's) are printed by the node-count test. To see them:
 //! `cargo test -p engine-ab --test equivalence_tests fewer_positions -- --nocapture`.
 
 use std::collections::HashSet;
@@ -258,6 +261,12 @@ fn reference(pos: &Position) -> (Vec<(Move, i32)>, u64) {
     (scores, nodes)
 }
 
+/// The number of positions the reference searches in `pos` at depths 1 to `DEPTH`, all together:
+/// what the engine's node count, which covers every depth it searched, is compared with.
+fn reference_nodes_of_all_depths(pos: &Position) -> u64 {
+    (1..=DEPTH).map(|d| minimax_scores(pos, d).1).sum()
+}
+
 /// The reference's scores from highest to lowest.
 fn highest_first(scores: &[(Move, i32)]) -> Vec<i32> {
     let mut sorted: Vec<i32> = scores.iter().map(|(_, score)| *score).collect();
@@ -450,19 +459,20 @@ fn get_moves_with_info_has_the_same_scores_as_the_reference() {
 }
 
 // 5. fewer positions searched: on each of the 50 positions the engine reports no more positions
-//    than the reference searched, and over all of them together strictly fewer. Prints both
-//    totals (see them with `-- --nocapture`)
+//    than the reference searched at depths 1, 2 and 3 together, and over all of them together
+//    strictly fewer. Prints both totals (see them with `-- --nocapture`)
 #[test]
 fn fewer_positions_searched_than_the_reference() {
     let mut engine = AbEngine::new();
     let mut engine_total: u64 = 0;
     let mut reference_total: u64 = 0;
     for pos in positions() {
-        let (_, reference_nodes) = reference(&pos);
+        let reference_nodes = reference_nodes_of_all_depths(&pos);
         let (_, info) = answer_with_info(&mut engine, &pos);
         assert!(
             info.nodes <= reference_nodes,
-            "the engine searched {} positions, the reference {reference_nodes}, in {}",
+            "the engine searched {} positions, the reference {reference_nodes} at depths 1 to \
+             {DEPTH} together, in {}",
             info.nodes,
             pos.to_fen()
         );
@@ -470,12 +480,12 @@ fn fewer_positions_searched_than_the_reference() {
         reference_total += reference_nodes;
     }
     println!(
-        "CE-13 nodes at depth {DEPTH} over {POSITIONS} positions: minimax reference \
-         {reference_total}, engine {engine_total}"
+        "CE-13 nodes at depths 1 to {DEPTH} together over {POSITIONS} positions: minimax \
+         reference {reference_total}, engine {engine_total}"
     );
     assert!(
         engine_total < reference_total,
         "over the {POSITIONS} positions the engine searched {engine_total} positions, the \
-         reference {reference_total}"
+         reference {reference_total} at depths 1 to {DEPTH} together"
     );
 }

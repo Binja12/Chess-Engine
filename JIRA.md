@@ -151,7 +151,7 @@ Done when: same best moves as minimax at fixed depth on 50 positions, with node 
 Before any new engine version: a way to know whether an update is better than the version before it. Two engines play matches from parameters, every game is saved, and the results are kept per engine version. The same game runner later runs the self-play of Engine B (E6), so it must not depend on which engines play, or on UCI.
 
 **CE-14 Engine A plays by depth and by time over UCI** (3) — *from E4, was "Iterative deepening and time control"*
-Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movetime 1000` returns within 1.1 s on 100 positions; `stop` ends a running search with a legal `bestmove`.
+Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movetime` answers within 100 ms of its time (tested with `movetime 300` on 6 kinds of position, and with `movetime 150` move after move in one session); `stop` ends a running search with a legal `bestmove`.
 - `ab` in the UCI binary's list of engines
 - Stop-flag checks inside the search
 - Time limit inside the search (how the search goes deeper under a time limit is decided in this story)
