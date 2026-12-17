@@ -40,7 +40,7 @@ use board::position::{Position, START_FEN};
 /// How long a test waits for an answer, or for the process to end, before it fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How much after its time a search may answer (the Jira margin: 1000 ms within 1.1 s).
+/// How much after its time a search may answer (the Jira margin of CE-14).
 const LATE: Duration = Duration::from_millis(100);
 
 /// How long after a `stop` the `bestmove` may take.

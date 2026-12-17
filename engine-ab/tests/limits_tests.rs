@@ -66,7 +66,7 @@ use engine_api::{DEFAULT_TIME, Engine, SearchInfo, SearchLimits};
 /// How long a search is waited for before its test fails: far longer than any search here takes.
 const HANG: Duration = Duration::from_secs(10);
 
-/// How much after its time limit a search may return (the Jira margin: 1000 ms within 1.1 s).
+/// How much after its time limit a search may return (the Jira margin of CE-14).
 const LATE: Duration = Duration::from_millis(100);
 
 /// How long after the run flag was lowered a search may take to return.
