@@ -161,6 +161,9 @@ Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movet
 **B1 One game between two engines** (3)
 Done when: the `arena` crate plays one game between any two `Engine`s from parameters (who is White, the limits per move, the start position or the opening moves) and returns the result with its reason; tests reach every ending: checkmate, stalemate, the 50-move rule, threefold repetition, insufficient material (the CE-257 rules), and an illegal or missing move, which loses the game.
 - `arena` crate and the game parameters
+- Arena contracts, each behind a trait so a part can be replaced without touching the others: `OpeningReader` (opening file text → openings), `EngineRegistry` (name → engine), `Store` (save games, read them back) — *added 2026-12-17*
+- Config file `arena.toml` (TOML): parallel games, storage, rating function, opening file, the engines by name (each a UCI program, our own engines too: `uci.exe ab`), the match types (games, openings from the book or the start position, time) — *added 2026-12-17*
+- Opening book `8moves_v3.pgn` (from the official-stockfish/books repository, not in git): downloaded again at launch when it is missing; a PGN reader for it; a random draw of openings per match type, each opening played with both colors (200 games = 100 openings) — *added 2026-12-17*
 - Game loop on the `Engine` trait
 - Result and reason
 - Tests with the random engine and Engine A

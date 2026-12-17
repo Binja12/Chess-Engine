@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["board", "engine-api", "engine-random", "engine-ab", "uci"]
+members = ["board", "engine-api", "engine-random", "engine-ab", "uci", "arena"]
 
 [workspace.package]
 edition = "2024"

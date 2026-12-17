@@ -1,0 +1,10 @@
+[package]
+name = "arena"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+board = { path = "../board" }
+engine-api = { path = "../engine-api" }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
