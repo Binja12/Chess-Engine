@@ -26,6 +26,8 @@ pub enum Reason {
     IllegalMove,
     /// An engine answered with no move while it had legal ones: it loses.
     NoMove,
+    /// An engine's clock ran out before its move arrived: it loses.
+    Timeout,
 }
 
 /// One played game: who played, from which opening, the moves, and how it ended.

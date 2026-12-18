@@ -393,7 +393,7 @@ fn try_play(
         engine: black,
         limits: black_limits,
     };
-    let result = play_game(&mut white, &mut black, opening, &mut store);
+    let result = play_game(&mut white, &mut black, opening, None, &mut store);
     (result, store)
 }
 
@@ -542,7 +542,7 @@ fn assert_ended_by_the_rules(record: &GameRecord, game: &str) {
             );
             assert_eq!(record.result(), GameResult::Draw, "{game}");
         }
-        Reason::IllegalMove | Reason::NoMove => {
+        Reason::IllegalMove | Reason::NoMove | Reason::Timeout => {
             panic!("{game}: ended by {:?} in {end}", record.reason())
         }
     }
@@ -1091,6 +1091,7 @@ fn a_store_that_fails_is_an_error() {
             limits: ANY_LIMITS,
         },
         &from_start(),
+        None,
         &mut store,
     );
     assert!(

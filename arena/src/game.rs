@@ -5,6 +5,7 @@
 //! (UCI); in tests and in training they are Rust code in the same program.
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use board::color::Color;
 use board::movegen::legal_moves;
@@ -14,6 +15,41 @@ use engine_api::{Engine, SearchLimits};
 
 use crate::openings::Opening;
 use crate::store::{GameRecord, GameResult, Reason, Store, StoreError};
+
+/// The clock of one side when the game starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SideTime {
+    /// The time the side starts with, for the whole game.
+    pub time: Duration,
+    /// The time it gets back after each of its moves.
+    pub increment: Duration,
+}
+
+/// The clocks of a timed game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeControl {
+    /// White's clock.
+    pub white: SideTime,
+    /// Black's clock.
+    pub black: SideTime,
+    /// How far below zero a clock may go before the side loses: for the delay between a program
+    /// answering and the arena reading it. Zero means none.
+    pub margin: Duration,
+}
+
+/// What a player is told about the clocks when it is asked for a move (UCI `go wtime btime winc
+/// binc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// The time White has left.
+    pub white_left: Duration,
+    /// The time Black has left.
+    pub black_left: Duration,
+    /// What White gets back after each move.
+    pub white_increment: Duration,
+    /// What Black gets back after each move.
+    pub black_increment: Duration,
+}
 
 /// Anyone who can play one side of a game: an engine now, a person later. The game loop only
 /// knows this contract, so it does not change when a new kind of player is added.
@@ -26,7 +62,10 @@ pub trait Player {
 
     /// The player's move in `pos`, which carries the game's history. The call waits until the
     /// player has answered. `None` when it gives no move, which loses the game.
-    fn next_move(&mut self, pos: &Position) -> Option<Move>;
+    ///
+    /// `clock` is what both sides have left as the player is asked, or `None` in a game without
+    /// clocks. The time until the answer comes off the player's own clock.
+    fn next_move(&mut self, pos: &Position, clock: Option<Clock>) -> Option<Move>;
 }
 
 /// An engine as a player: on every move it is asked for its one best move, with its limits.
@@ -48,8 +87,10 @@ impl Player for EnginePlayer<'_> {
         self.engine.new_game();
     }
 
-    /// The first move of the engine's answer when it is asked for one move with its limits.
-    fn next_move(&mut self, pos: &Position) -> Option<Move> {
+    /// The first move of the engine's answer when it is asked for one move with its limits. The
+    /// clock is not used: the engine searches by its limits (a program behind UCI is told the
+    /// clock by its adapter).
+    fn next_move(&mut self, pos: &Position, _clock: Option<Clock>) -> Option<Move> {
         let answer = self.engine.get_moves(pos, 1, Some(self.limits));
         answer.first().copied()
     }
@@ -88,10 +129,16 @@ impl fmt::Display for GameError {
 /// Both players are told a new game starts, then the side to move is asked for its move, in a
 /// position that carries the game's history, and the loop waits for the answer. An answer that
 /// is not a legal move, or no answer, loses the game.
+///
+/// With a `time_control` the loop is also the arbiter of the clocks: the time a player takes
+/// comes off its clock, its increment is added after a move that came in time, and a move that
+/// comes after its clock ran out loses the game, whatever the move is. Without one, the game has
+/// no clocks.
 pub fn play_game(
     white: &mut dyn Player,
     black: &mut dyn Player,
     opening: &Opening,
+    time_control: Option<TimeControl>,
     store: &mut dyn Store,
 ) -> Result<GameRecord, GameError> {
     let mut pos = after_opening(opening);
@@ -101,16 +148,33 @@ pub fn play_game(
     white.new_game();
     black.new_game();
 
+    // what both sides have left, kept up to date move by move; `None` in a game without clocks
+    let mut clock = time_control.map(|control| Clock {
+        white_left: control.white.time,
+        black_left: control.black.time,
+        white_increment: control.white.increment,
+        black_increment: control.black.increment,
+    });
+    let margin = time_control.map_or(Duration::ZERO, |control| control.margin);
+
     let mut moves = Vec::new();
     let (result, reason) = loop {
         if let Some(end) = ending(&mut pos) {
             break end;
         }
         let mover = pos.side_to_move();
+        let asked = Instant::now();
         let answer = match mover {
-            Color::White => white.next_move(&pos),
-            Color::Black => black.next_move(&pos),
+            Color::White => white.next_move(&pos, clock),
+            Color::Black => black.next_move(&pos, clock),
         };
+        let used = asked.elapsed();
+        // the clock comes first: a late answer loses whatever it is
+        if let Some(clock) = &mut clock
+            && !take_time(clock, mover, used, margin)
+        {
+            break (win_for(other(mover)), Reason::Timeout);
+        }
         let Some(mv) = answer else {
             break (win_for(other(mover)), Reason::NoMove);
         };
@@ -143,6 +207,21 @@ pub fn check_openings(openings: &[Opening]) -> Result<(), GameError> {
         }
     }
     Ok(())
+}
+
+/// Takes the time `used` for a move off the clock of `mover` and adds its increment. `false`
+/// when the move came too late: it used more than the side had left plus `margin`, and the clock
+/// is left as it was. A clock that went below zero inside the margin counts as zero.
+fn take_time(clock: &mut Clock, mover: Color, used: Duration, margin: Duration) -> bool {
+    let (left, increment) = match mover {
+        Color::White => (&mut clock.white_left, clock.white_increment),
+        Color::Black => (&mut clock.black_left, clock.black_increment),
+    };
+    if used > *left + margin {
+        return false;
+    }
+    *left = left.saturating_sub(used) + increment;
+    true
 }
 
 /// The position after the opening's moves, reached by playing them from its start position, so
