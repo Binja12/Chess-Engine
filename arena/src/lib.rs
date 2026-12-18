@@ -8,15 +8,18 @@
 //!   ([`pgn::PgnReader`] reads PGN); [`openings::draw`] picks openings at random;
 //! - [`book::ensure_book`]: downloads the opening book again when it is missing;
 //! - [`engines::EngineRegistry`]: turns an engine's name into an engine that can play;
-//! - [`store::Store`]: saves played games and gives them back.
+//! - [`store::Store`]: saves played games and gives them back;
+//! - [`game::play_game`]: plays one game between two engines and hands it to the store.
 //!
 //! The engines themselves are behind `engine_api::Engine`, which already exists.
 //!
-//! `EngineRegistry` and `Store` have no implementations yet, and no game is played yet.
+//! `EngineRegistry` and `Store` have no implementations yet, so the `arena` program plays no
+//! game yet.
 
 pub mod book;
 pub mod config;
 pub mod engines;
+pub mod game;
 pub mod openings;
 pub mod pgn;
 mod rng;

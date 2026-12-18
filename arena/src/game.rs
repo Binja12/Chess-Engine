@@ -1,0 +1,196 @@
+//! One game between two players: the game loop.
+//!
+//! The loop only knows the [`Player`] contract. An engine plays through [`EnginePlayer`], which
+//! only knows the `Engine` trait: in the arena program the engines are other programs behind it
+//! (UCI); in tests and in training they are Rust code in the same program.
+
+use std::fmt;
+
+use board::color::Color;
+use board::movegen::legal_moves;
+use board::moves::{Move, MoveList};
+use board::position::Position;
+use engine_api::{Engine, SearchLimits};
+
+use crate::openings::Opening;
+use crate::store::{GameRecord, GameResult, Reason, Store, StoreError};
+
+/// Anyone who can play one side of a game: an engine now, a person later. The game loop only
+/// knows this contract, so it does not change when a new kind of player is added.
+pub trait Player {
+    /// The player's name, as it is written in the game's record.
+    fn name(&self) -> &str;
+
+    /// Tells the player a new game starts: the next position comes from another game.
+    fn new_game(&mut self);
+
+    /// The player's move in `pos`, which carries the game's history. The call waits until the
+    /// player has answered. `None` when it gives no move, which loses the game.
+    fn next_move(&mut self, pos: &Position) -> Option<Move>;
+}
+
+/// An engine as a player: on every move it is asked for its one best move, with its limits.
+pub struct EnginePlayer<'a> {
+    /// The engine that plays.
+    pub engine: &'a mut dyn Engine,
+    /// When each of its searches has to end.
+    pub limits: SearchLimits,
+}
+
+impl Player for EnginePlayer<'_> {
+    /// The engine's own name (`Engine::name`).
+    fn name(&self) -> &str {
+        self.engine.name()
+    }
+
+    /// Passes the new game on to the engine (UCI `ucinewgame`).
+    fn new_game(&mut self) {
+        self.engine.new_game();
+    }
+
+    /// The first move of the engine's answer when it is asked for one move with its limits.
+    fn next_move(&mut self, pos: &Position) -> Option<Move> {
+        let answer = self.engine.get_moves(pos, 1, Some(self.limits));
+        answer.first().copied()
+    }
+}
+
+/// Why a game could not be played, or its openings not used.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GameError {
+    /// The game is already over after the opening's moves. Holds the opening's place in the
+    /// list, counted from 1 (`play_game` has one opening, so it says 1).
+    OpeningEndsGame(usize),
+    /// The finished game could not be saved.
+    Store(StoreError),
+}
+
+impl fmt::Display for GameError {
+    /// Writes the error as `opening 12: the game is already over after its moves`, or as the
+    /// store's own text.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GameError::OpeningEndsGame(place) => {
+                write!(
+                    f,
+                    "opening {place}: the game is already over after its moves"
+                )
+            }
+            GameError::Store(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+/// Plays one game between `white` and `black` from `opening`, saves it in `store` and gives its
+/// record: the players' names, the opening, the moves the players played, the result and the
+/// reason.
+///
+/// Both players are told a new game starts, then the side to move is asked for its move, in a
+/// position that carries the game's history, and the loop waits for the answer. An answer that
+/// is not a legal move, or no answer, loses the game.
+pub fn play_game(
+    white: &mut dyn Player,
+    black: &mut dyn Player,
+    opening: &Opening,
+    store: &mut dyn Store,
+) -> Result<GameRecord, GameError> {
+    let mut pos = after_opening(opening);
+    if ending(&mut pos).is_some() {
+        return Err(GameError::OpeningEndsGame(1));
+    }
+    white.new_game();
+    black.new_game();
+
+    let mut moves = Vec::new();
+    let (result, reason) = loop {
+        if let Some(end) = ending(&mut pos) {
+            break end;
+        }
+        let mover = pos.side_to_move();
+        let answer = match mover {
+            Color::White => white.next_move(&pos),
+            Color::Black => black.next_move(&pos),
+        };
+        let Some(mv) = answer else {
+            break (win_for(other(mover)), Reason::NoMove);
+        };
+        // a player can answer anything, so the move is looked up among the legal ones
+        if !legal_moves(&mut pos).as_slice().contains(&mv) {
+            break (win_for(other(mover)), Reason::IllegalMove);
+        }
+        pos.make_move(mv);
+        moves.push(mv);
+    };
+
+    let record = GameRecord::new(
+        white.name(),
+        black.name(),
+        opening.clone(),
+        moves,
+        result,
+        reason,
+    );
+    store.save_game(&record).map_err(GameError::Store)?;
+    Ok(record)
+}
+
+/// Checks `openings` before any game is played from them: the first one after whose moves the
+/// game is already over is an error, with its place in the list counted from 1.
+pub fn check_openings(openings: &[Opening]) -> Result<(), GameError> {
+    for (place, opening) in openings.iter().enumerate() {
+        if ending(&mut after_opening(opening)).is_some() {
+            return Err(GameError::OpeningEndsGame(place + 1));
+        }
+    }
+    Ok(())
+}
+
+/// The position after the opening's moves, reached by playing them from its start position, so
+/// it carries their history.
+fn after_opening(opening: &Opening) -> Position {
+    let mut pos = opening.start().clone();
+    for &mv in opening.moves() {
+        pos.make_move(mv);
+    }
+    pos
+}
+
+/// How the game in `pos` has ended, or `None` when it goes on. When several endings hold at once
+/// the first of this order counts: no legal move (checkmate or stalemate), threefold repetition,
+/// the 50-move rule, insufficient material. `pos` is unchanged afterwards.
+fn ending(pos: &mut Position) -> Option<(GameResult, Reason)> {
+    let legal: MoveList = legal_moves(pos);
+    if legal.is_empty() {
+        if pos.in_check() {
+            // the side to move is mated: the side that just moved wins
+            return Some((win_for(other(pos.side_to_move())), Reason::Checkmate));
+        }
+        return Some((GameResult::Draw, Reason::Stalemate));
+    }
+    if pos.is_threefold_repetition() {
+        return Some((GameResult::Draw, Reason::Repetition));
+    }
+    if pos.is_fifty_move_draw() {
+        return Some((GameResult::Draw, Reason::FiftyMoves));
+    }
+    if pos.is_insufficient_material() {
+        return Some((GameResult::Draw, Reason::InsufficientMaterial));
+    }
+    None
+}
+
+/// The result in which `color` wins.
+fn win_for(color: Color) -> GameResult {
+    match color {
+        Color::White => GameResult::WhiteWins,
+        Color::Black => GameResult::BlackWins,
+    }
+}
+
+/// The other color.
+fn other(color: Color) -> Color {
+    match color {
+        Color::White => Color::Black,
+        Color::Black => Color::White,
+    }
+}
