@@ -1,9 +1,11 @@
 //! A played game as it is kept, and the contract for keeping games.
 
 use std::fmt;
+use std::time::Duration;
 
 use board::moves::Move;
 
+use crate::game::TimeControl;
 use crate::openings::Opening;
 
 /// How a game ended.
@@ -45,6 +47,10 @@ pub struct GameRecord {
     result: GameResult,
     /// Why the game ended.
     reason: Reason,
+    /// The clocks the game was played with, or `None` for a game without clocks.
+    time_control: Option<TimeControl>,
+    /// The time each move of `moves` took, in the same order.
+    move_times: Vec<Duration>,
 }
 
 impl GameRecord {
@@ -65,6 +71,18 @@ impl GameRecord {
             moves,
             result,
             reason,
+            time_control: None,
+            move_times: Vec::new(),
+        }
+    }
+
+    /// The same record with its times: the clocks the game was played with (`None` without
+    /// clocks) and the time each of its moves took, one per move of `moves` and in their order.
+    pub fn timed(self, time_control: Option<TimeControl>, move_times: Vec<Duration>) -> GameRecord {
+        GameRecord {
+            time_control,
+            move_times,
+            ..self
         }
     }
 
@@ -96,6 +114,18 @@ impl GameRecord {
     /// Why the game ended.
     pub fn reason(&self) -> Reason {
         self.reason
+    }
+
+    /// The clocks the game was played with, or `None` for a game without clocks.
+    pub fn time_control(&self) -> Option<TimeControl> {
+        self.time_control
+    }
+
+    /// The time each move of `moves` took, from asking the player to its answer: one per move,
+    /// in the same order. With the time control, this gives what every clock showed after every
+    /// move.
+    pub fn move_times(&self) -> &[Duration] {
+        &self.move_times
     }
 }
 

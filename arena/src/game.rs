@@ -123,8 +123,8 @@ impl fmt::Display for GameError {
 }
 
 /// Plays one game between `white` and `black` from `opening`, saves it in `store` and gives its
-/// record: the players' names, the opening, the moves the players played, the result and the
-/// reason.
+/// record: the players' names, the opening, the moves the players played with the time each
+/// took, the result and the reason.
 ///
 /// Both players are told a new game starts, then the side to move is asked for its move, in a
 /// position that carries the game's history, and the loop waits for the answer. An answer that
@@ -158,6 +158,8 @@ pub fn play_game(
     let margin = time_control.map_or(Duration::ZERO, |control| control.margin);
 
     let mut moves = Vec::new();
+    // the time each move of `moves` took
+    let mut move_times = Vec::new();
     let (result, reason) = loop {
         if let Some(end) = ending(&mut pos) {
             break end;
@@ -184,6 +186,7 @@ pub fn play_game(
         }
         pos.make_move(mv);
         moves.push(mv);
+        move_times.push(used);
     };
 
     let record = GameRecord::new(
@@ -193,7 +196,8 @@ pub fn play_game(
         moves,
         result,
         reason,
-    );
+    )
+    .timed(time_control, move_times);
     store.save_game(&record).map_err(GameError::Store)?;
     Ok(record)
 }
