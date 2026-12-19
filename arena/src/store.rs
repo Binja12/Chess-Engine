@@ -32,6 +32,18 @@ pub enum Reason {
     Timeout,
 }
 
+/// One move a player played in a game, with its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayedMove {
+    /// The move.
+    pub mv: Move,
+    /// The time the player took for it, from being asked to its answer.
+    pub used: Duration,
+    /// What the player's clock showed after the move, its increment added. `None` in a game
+    /// without clocks.
+    pub left: Option<Duration>,
+}
+
 /// One played game: who played, from which opening, the moves, and how it ended.
 #[derive(Clone, Debug)]
 pub struct GameRecord {
@@ -41,26 +53,26 @@ pub struct GameRecord {
     black: String,
     /// The opening the game started from.
     opening: Opening,
-    /// The moves the engines played after the opening, in order.
-    moves: Vec<Move>,
+    /// The clocks the game was played with, or `None` for a game without clocks.
+    time_control: Option<TimeControl>,
+    /// The moves the engines played after the opening, in order, each with its time.
+    moves: Vec<PlayedMove>,
     /// How the game ended.
     result: GameResult,
     /// Why the game ended.
     reason: Reason,
-    /// The clocks the game was played with, or `None` for a game without clocks.
-    time_control: Option<TimeControl>,
-    /// The time each move of `moves` took, in the same order.
-    move_times: Vec<Duration>,
 }
 
 impl GameRecord {
-    /// The record of a game between `white` and `black` from `opening`, in which the engines
-    /// played `moves` and which ended in `result` because of `reason`.
+    /// The record of a game between `white` and `black` from `opening` with the clocks of
+    /// `time_control` (`None` without clocks), in which the engines played `moves` and which
+    /// ended in `result` because of `reason`.
     pub fn new(
         white: &str,
         black: &str,
         opening: Opening,
-        moves: Vec<Move>,
+        time_control: Option<TimeControl>,
+        moves: Vec<PlayedMove>,
         result: GameResult,
         reason: Reason,
     ) -> GameRecord {
@@ -68,21 +80,10 @@ impl GameRecord {
             white: white.to_string(),
             black: black.to_string(),
             opening,
+            time_control,
             moves,
             result,
             reason,
-            time_control: None,
-            move_times: Vec::new(),
-        }
-    }
-
-    /// The same record with its times: the clocks the game was played with (`None` without
-    /// clocks) and the time each of its moves took, one per move of `moves` and in their order.
-    pub fn timed(self, time_control: Option<TimeControl>, move_times: Vec<Duration>) -> GameRecord {
-        GameRecord {
-            time_control,
-            move_times,
-            ..self
         }
     }
 
@@ -101,8 +102,9 @@ impl GameRecord {
         &self.opening
     }
 
-    /// The moves the engines played after the opening, in order.
-    pub fn moves(&self) -> &[Move] {
+    /// The moves the engines played after the opening, in order, each with the time it took and
+    /// what its player's clock showed after it.
+    pub fn moves(&self) -> &[PlayedMove] {
         &self.moves
     }
 
@@ -119,13 +121,6 @@ impl GameRecord {
     /// The clocks the game was played with, or `None` for a game without clocks.
     pub fn time_control(&self) -> Option<TimeControl> {
         self.time_control
-    }
-
-    /// The time each move of `moves` took, from asking the player to its answer: one per move,
-    /// in the same order. With the time control, this gives what every clock showed after every
-    /// move.
-    pub fn move_times(&self) -> &[Duration] {
-        &self.move_times
     }
 }
 

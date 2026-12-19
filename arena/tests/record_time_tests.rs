@@ -1,7 +1,8 @@
 //! # The record keeps the time of every move (arena, Jira B1: the times in the game's record)
 //!
-//! **What is tested.** `GameRecord::time_control()` and `GameRecord::move_times()` of the record
-//! `play_game(white, black, opening, time_control, store)` gives and saves.
+//! **What is tested.** `GameRecord::time_control()` and the times in `GameRecord::moves()` of the
+//! record `play_game(white, black, opening, time_control, store)` gives and saves. Every played
+//! move has `used`, the time it took, and `left`, what its mover's clock showed after it.
 //! - the time control of the record is the one the game was played with, and `None` for a game
 //!   without clocks;
 //! - one time per move of `moves()`, in the same order, in timed games and in games without
@@ -13,12 +14,21 @@
 //! - the time in the record is the value that came off the clock: the clocks every player was
 //!   told can be rebuilt from the record, exactly;
 //! - a move that was over its clock but inside the margin is in the record with all its time;
-//! - the saved record has the same time control and times as the returned one.
+//! - the saved record has the same time control and times as the returned one;
+//! - `left` is `Some` for every move of a timed game and `None` for every move of a game without
+//!   clocks;
+//! - `left` is the mover's clock after the move, its increment added: exactly what the next asks
+//!   were told for that side, and exactly the starting time less the times used plus the
+//!   increments, the last move of the game included;
+//! - a move over its clock but inside the margin leaves exactly the increment, and `left` can be
+//!   above the starting time;
+//! - the saved record has the same played moves (`==`) as the returned one.
 //!
 //! **How a game is checked.** The scripted players of this file wait a given time before each
 //! answer and keep the clock they were told on every ask. `play` runs a game with them and checks
 //! what holds for every game: the time control of the record, one time per move, the times add up
-//! to no more than the game took, and the saved record has the same times. A player whose script
+//! to no more than the game took, what is left after every move can be rebuilt from the time
+//! control and the times, and the saved record has the same times. A player whose script
 //! ran out answers with no move, so most games here end by `Reason::NoMove`.
 //!
 //! **Real time.** These tests sleep. A "slow" move waits at least 100 ms more than a "fast" one,
@@ -34,6 +44,7 @@ use std::time::{Duration, Instant};
 use arena::game::{Clock, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
 use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use board::color::Color;
 use board::movegen::legal_moves;
 use board::moves::{Move, QUIET};
 use board::position::{Position, START_FEN};
@@ -117,6 +128,30 @@ fn from_start() -> Opening {
 /// The moves as UCI text (e.g. `e2e4`), to compare and for failure messages.
 fn texts(moves: &[Move]) -> Vec<String> {
     moves.iter().map(|mv| mv.to_string()).collect()
+}
+
+/// The moves of `record` without their times, in the order they were played.
+fn played(record: &GameRecord) -> Vec<Move> {
+    record.moves().iter().map(|played| played.mv).collect()
+}
+
+/// The time each move of `record` took, in the order of the moves.
+fn used_times(record: &GameRecord) -> Vec<Duration> {
+    record.moves().iter().map(|played| played.used).collect()
+}
+
+/// What the mover's clock showed after each move of `record`, in the order of the moves.
+fn lefts(record: &GameRecord) -> Vec<Option<Duration>> {
+    record.moves().iter().map(|played| played.left).collect()
+}
+
+/// True if White makes the first move after `opening`.
+fn white_moves_first(opening: &Opening) -> bool {
+    let mut pos = opening.start().clone();
+    for &mv in opening.moves() {
+        pos.make_move(mv);
+    }
+    pos.side_to_move() == Color::White
 }
 
 /// A move that is never legal for White while its a-pawn stands on a2: the pawn from a2 to a5.
@@ -274,6 +309,8 @@ impl Store for MemoryStore {
 /// - the record's time control is the one the game was played with;
 /// - one time per move of the record;
 /// - the times add up to no more than the whole game took;
+/// - what is left after every move is what the time control and the times give
+///   (`assert_left_rebuilt`), and `None` in a game without clocks;
 /// - the game was saved once, with the same moves, time control and times as the returned record.
 fn play(
     white: &mut Scripted,
@@ -293,31 +330,32 @@ fn play(
         "the record's time control is the one the game was played with"
     );
     assert_eq!(
-        record.move_times().len(),
+        used_times(&record).len(),
         record.moves().len(),
         "one time per move: {:?} for {:?} ({:?})",
-        record.move_times(),
-        texts(record.moves()),
+        used_times(&record),
+        texts(&played(&record)),
         record.reason()
     );
-    let total: Duration = record.move_times().iter().sum();
+    let total: Duration = used_times(&record).iter().sum();
     assert!(
         total <= took,
         "the moves took {total:?} together, but the whole game only {took:?}"
     );
+    assert_left_rebuilt(&record, white_moves_first(opening));
 
     assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
     let saved = &store.saved[0];
     assert_eq!(saved.moves(), record.moves());
     assert_eq!(saved.time_control(), record.time_control());
-    assert_eq!(saved.move_times(), record.move_times());
+    assert_eq!(used_times(saved), used_times(&record));
     record
 }
 
 /// Checks that the move at `place` took at least `wait`, the time its player slept, and less than
 /// `wait + QUICK`.
 fn assert_took_about(record: &GameRecord, place: usize, wait: Duration) {
-    let times = record.move_times();
+    let times = used_times(record);
     let time = *times
         .get(place)
         .unwrap_or_else(|| panic!("move {place} has no time: {times:?}"));
@@ -329,6 +367,63 @@ fn assert_took_about(record: &GameRecord, place: usize, wait: Duration) {
         time < wait + QUICK,
         "move {place} took {time:?}, far more than the {wait:?} its player waited: {times:?}"
     );
+}
+
+/// Checks what every move of `record` says is left on its mover's clock. In a game without clocks
+/// it is `None`. In a timed game it is rebuilt from the time control: every move takes its time
+/// off its mover's clock, which stops at zero (a move inside the margin), and then adds the
+/// mover's increment. `white_first` says which side made the first move of the record.
+fn assert_left_rebuilt(record: &GameRecord, white_first: bool) {
+    let Some(control) = record.time_control() else {
+        assert!(
+            lefts(record).iter().all(|left| left.is_none()),
+            "a game without clocks has nothing left on a clock: {:?}",
+            lefts(record)
+        );
+        return;
+    };
+    let mut white_left = control.white.time;
+    let mut black_left = control.black.time;
+    for (place, played) in record.moves().iter().enumerate() {
+        let white_moved = (place % 2 == 0) == white_first;
+        let (clock, increment) = if white_moved {
+            (&mut white_left, control.white.increment)
+        } else {
+            (&mut black_left, control.black.increment)
+        };
+        *clock = clock.saturating_sub(played.used) + increment;
+        assert_eq!(
+            played.left,
+            Some(*clock),
+            "move {place}: what is left, rebuilt from {:?}",
+            used_times(record)
+        );
+    }
+}
+
+/// Checks that what is left after every move of `record` is exactly what the asks after it told
+/// for the mover's side: the next ask (the other side's) and the one after it (the mover's own),
+/// where the game got that far. `asks` are in the order of the game, and `white_first` says which
+/// side made the first move of the record.
+fn assert_left_is_what_the_next_asks_told(record: &GameRecord, asks: &[Clock], white_first: bool) {
+    for (place, played) in record.moves().iter().enumerate() {
+        let white_moved = (place % 2 == 0) == white_first;
+        let left = played
+            .left
+            .unwrap_or_else(|| panic!("move {place} of a timed game has nothing left"));
+        // a side's clock does not change while the other side thinks
+        for later in [place + 1, place + 2] {
+            let Some(clock) = asks.get(later) else {
+                continue;
+            };
+            let told = if white_moved {
+                clock.white_left
+            } else {
+                clock.black_left
+            };
+            assert_eq!(left, told, "move {place}: what ask {later} was told");
+        }
+    }
 }
 
 /// The clocks the two players were told, in the order of the game: `first` is the player that
@@ -354,7 +449,7 @@ fn assert_clocks_rebuilt(record: &GameRecord, asks: &[Clock], white_first: bool)
     let control = record
         .time_control()
         .expect("a timed game's record has its time control");
-    let times = record.move_times();
+    let times = used_times(record);
     let mut white_left = control.white.time;
     let mut black_left = control.black.time;
     for (place, clock) in asks.iter().enumerate() {
@@ -419,9 +514,9 @@ fn the_record_of_a_game_without_clocks_has_no_time_control_and_still_a_time_per_
     let mut black = Scripted::plays(EBONY, &["e7e5", "d8h4"]);
     let record = play(&mut white, &mut black, &from_start(), None);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
     assert_eq!(record.time_control(), None);
-    assert_eq!(record.move_times().len(), 4, "{:?}", record.move_times());
+    assert_eq!(used_times(&record).len(), 4, "{:?}", used_times(&record));
 }
 
 // 3. A game without clocks is measured like a timed one: the slow moves are slow in the record
@@ -476,10 +571,10 @@ fn every_move_has_its_own_time_in_the_order_of_the_moves() {
     // White's script ends after three moves, so its fourth ask gives no move
     assert_eq!(record.reason(), Reason::NoMove);
     assert_eq!(
-        texts(record.moves()),
+        texts(&played(&record)),
         ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"]
     );
-    assert_eq!(record.move_times().len(), 6);
+    assert_eq!(used_times(&record).len(), 6);
     for (place, wait) in waits.into_iter().enumerate() {
         assert_took_about(&record, place, wait);
     }
@@ -495,7 +590,7 @@ fn a_slow_white_and_a_fast_black_have_their_times_at_their_own_places() {
     let mut black = Scripted::plays(EBONY, &["e7e5", "b8c6"]);
     let record = play(&mut white, &mut black, &from_start(), Some(generous()));
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3", "b8c6"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3", "b8c6"]);
     assert_took_about(&record, 0, SLOW);
     assert_took_about(&record, 1, Duration::ZERO);
     assert_took_about(&record, 2, SLOW);
@@ -509,7 +604,7 @@ fn a_fast_white_and_a_slow_black_have_their_times_at_their_own_places() {
     let mut black = Scripted::new(EBONY, vec![slow(SLOW, "e7e5"), slow(SLOW, "b8c6")]);
     let record = play(&mut white, &mut black, &from_start(), Some(generous()));
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3", "b8c6"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3", "b8c6"]);
     assert_took_about(&record, 0, Duration::ZERO);
     assert_took_about(&record, 1, SLOW);
     assert_took_about(&record, 2, Duration::ZERO);
@@ -529,7 +624,7 @@ fn when_black_moves_first_the_first_time_is_blacks() {
     );
     // White's script ends after one move, so its second ask gives no move
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e7e5", "e2e4", "b8c6"]);
+    assert_eq!(texts(&played(&record)), ["e7e5", "e2e4", "b8c6"]);
     assert_took_about(&record, 0, SLOW);
     assert_took_about(&record, 1, Duration::ZERO);
     assert_took_about(&record, 2, SLOW);
@@ -546,8 +641,8 @@ fn the_openings_moves_have_no_times() {
     let mut black = Scripted::new(EBONY, vec![slow(SLOW, "b8c6"), slow(SLOW, "g8f6")]);
     let record = play(&mut white, &mut black, &opening, Some(generous()));
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["b8c6", "f1c4", "g8f6"]);
-    assert_eq!(record.move_times().len(), 3, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), ["b8c6", "f1c4", "g8f6"]);
+    assert_eq!(used_times(&record).len(), 3, "{:?}", used_times(&record));
     assert_took_about(&record, 0, SLOW);
     assert_took_about(&record, 1, Duration::ZERO);
     assert_took_about(&record, 2, SLOW);
@@ -561,8 +656,8 @@ fn the_openings_moves_have_no_times_in_a_game_without_clocks() {
     let mut black = Scripted::plays(EBONY, &["b8c6"]);
     let record = play(&mut white, &mut black, &opening, None);
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["g1f3", "b8c6"]);
-    assert_eq!(record.move_times().len(), 2, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), ["g1f3", "b8c6"]);
+    assert_eq!(used_times(&record).len(), 2, "{:?}", used_times(&record));
 }
 
 // ---------- the answer that ended the game has no time ----------
@@ -581,8 +676,8 @@ fn the_late_answer_that_lost_the_game_has_no_time() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3"]);
-    assert_eq!(record.move_times().len(), 3, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(used_times(&record).len(), 3, "{:?}", used_times(&record));
     for place in 0..3 {
         assert_took_about(&record, place, Duration::ZERO);
     }
@@ -602,12 +697,12 @@ fn an_illegal_move_and_no_move_have_no_time() {
             let record = play(&mut white, &mut black, &from_start(), time_control);
             assert_eq!(record.reason(), reason);
             assert_eq!(record.result(), GameResult::BlackWins);
-            assert_eq!(texts(record.moves()), ["e2e4", "e7e5"]);
+            assert_eq!(texts(&played(&record)), ["e2e4", "e7e5"]);
             assert_eq!(
-                record.move_times().len(),
+                used_times(&record).len(),
                 2,
                 "{reason:?}: {:?}",
-                record.move_times()
+                used_times(&record)
             );
             assert_took_about(&record, 0, Duration::ZERO);
             assert_took_about(&record, 1, SLOW);
@@ -645,9 +740,9 @@ fn a_game_that_ends_before_any_move_is_played_has_no_times() {
         assert_eq!(record.reason(), reason);
         assert!(record.moves().is_empty(), "{reason:?}");
         assert!(
-            record.move_times().is_empty(),
+            used_times(&record).is_empty(),
             "{reason:?}: {:?}",
-            record.move_times()
+            used_times(&record)
         );
     }
 }
@@ -662,7 +757,7 @@ fn a_game_without_clocks_that_ends_on_its_first_ask_has_no_times() {
     let record = play(&mut white, &mut black, &opening, None);
     assert_eq!(record.reason(), Reason::NoMove);
     assert!(record.moves().is_empty());
-    assert!(record.move_times().is_empty(), "{:?}", record.move_times());
+    assert!(used_times(&record).is_empty(), "{:?}", used_times(&record));
 }
 
 // ---------- a game that ends by the board ----------
@@ -676,8 +771,8 @@ fn the_mating_move_has_a_time_too() {
     let record = play(&mut white, &mut black, &from_start(), Some(generous()));
     assert_eq!(record.reason(), Reason::Checkmate);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
-    assert_eq!(record.move_times().len(), 4, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
+    assert_eq!(used_times(&record).len(), 4, "{:?}", used_times(&record));
     assert_took_about(&record, 3, SLOW);
 }
 
@@ -697,7 +792,7 @@ fn a_move_over_its_clock_but_inside_the_margin_has_all_its_time() {
     let record = play(&mut white, &mut black, &from_start(), Some(time_control));
     // Black's script is empty, so its first ask gives no move
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e2e4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
     assert_took_about(&record, 0, ms(150));
 }
 
@@ -720,7 +815,7 @@ fn the_clocks_every_player_was_told_can_be_rebuilt_from_the_record() {
     let record = play(&mut white, &mut black, &from_start(), Some(uneven()));
     assert_eq!(record.reason(), Reason::NoMove);
     assert_eq!(record.moves().len(), 6);
-    assert_eq!(record.move_times().len(), 6, "{:?}", record.move_times());
+    assert_eq!(used_times(&record).len(), 6, "{:?}", used_times(&record));
 
     let asks = asks_in_order(&white, &black);
     assert_eq!(asks.len(), 7, "one ask per move and the one without a move");
@@ -738,8 +833,8 @@ fn the_clocks_can_be_rebuilt_when_black_moves_first_after_an_opening() {
     let record = play(&mut white, &mut black, &opening, Some(uneven()));
     // Black's script ends after two moves, so its third ask gives no move
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["b8c6", "f1c4", "g8f6", "d2d3"]);
-    assert_eq!(record.move_times().len(), 4, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), ["b8c6", "f1c4", "g8f6", "d2d3"]);
+    assert_eq!(used_times(&record).len(), 4, "{:?}", used_times(&record));
 
     let asks = asks_in_order(&black, &white);
     assert_eq!(asks.len(), 5, "one ask per move and the one without a move");
@@ -766,8 +861,8 @@ fn the_clocks_of_a_game_lost_on_time_can_be_rebuilt_up_to_the_late_ask() {
     let record = play(&mut white, &mut black, &from_start(), Some(time_control));
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3"]);
-    assert_eq!(record.move_times().len(), 3, "{:?}", record.move_times());
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(used_times(&record).len(), 3, "{:?}", used_times(&record));
 
     let asks = asks_in_order(&white, &black);
     assert_eq!(asks.len(), 4, "one ask per move and the late one");
@@ -800,11 +895,351 @@ fn the_saved_record_has_the_same_time_control_and_times_as_the_returned_one() {
     let saved = &store.saved[0];
     assert_eq!(saved.time_control(), Some(time_control));
     assert_eq!(saved.time_control(), record.time_control());
-    assert_eq!(saved.move_times().len(), 4, "{:?}", saved.move_times());
-    assert_eq!(saved.move_times(), record.move_times());
-    assert!(saved.move_times()[0] >= SLOW, "{:?}", saved.move_times());
+    assert_eq!(used_times(saved).len(), 4, "{:?}", used_times(saved));
+    assert_eq!(used_times(saved), used_times(&record));
+    assert!(used_times(saved)[0] >= SLOW, "{:?}", used_times(saved));
     // and the store gives the same back
     let kept = store.games().expect("the store gives its games");
     assert_eq!(kept[0].time_control(), record.time_control());
-    assert_eq!(kept[0].move_times(), record.move_times());
+    assert_eq!(used_times(&kept[0]), used_times(&record));
+}
+
+// ---------- what is left on the clock after every move ----------
+
+// 21. Every move of a timed game has what its mover's clock showed after it, and no move of a
+//     game without clocks has: the same game played both ways.
+#[test]
+fn every_move_of_a_timed_game_has_what_is_left_and_no_move_of_a_game_without_clocks() {
+    for time_control in [Some(uneven()), None] {
+        let mut white = Scripted::new(IVORY, vec![slow(ms(30), "f2f3"), at_once("g2g4")]);
+        let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(ms(30), "d8h4")]);
+        let record = play(&mut white, &mut black, &from_start(), time_control);
+        assert_eq!(record.reason(), Reason::Checkmate);
+        assert_eq!(record.moves().len(), 4);
+        for (place, played) in record.moves().iter().enumerate() {
+            assert_eq!(
+                played.left.is_some(),
+                time_control.is_some(),
+                "move {place}: {:?}",
+                lefts(&record)
+            );
+        }
+    }
+}
+
+// 22. What is left after a move is exactly what the next asks were told for that side. White has
+//     10 s + 1 s and Black 5 s + 2 s, so a mixed-up side or increment shows.
+#[test]
+fn what_is_left_after_a_move_is_what_the_next_ask_was_told() {
+    let mut white = Scripted::new(
+        IVORY,
+        vec![slow(ms(40), "e2e4"), at_once("g1f3"), slow(ms(70), "f1c4")],
+    );
+    let mut black = Scripted::new(
+        EBONY,
+        vec![slow(ms(20), "e7e5"), slow(ms(50), "b8c6"), at_once("g8f6")],
+    );
+    let record = play(&mut white, &mut black, &from_start(), Some(uneven()));
+    // White's script ends after three moves, so its fourth ask gives no move
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(record.moves().len(), 6);
+
+    let asks = asks_in_order(&white, &black);
+    assert_eq!(asks.len(), 7, "one ask per move and the one without a move");
+    assert_left_is_what_the_next_asks_told(&record, &asks, true);
+    // spelled out for the first move of each side
+    assert_eq!(record.moves()[0].left, Some(asks[1].white_left));
+    assert_eq!(record.moves()[1].left, Some(asks[2].black_left));
+}
+
+// 23. The same when Black makes the first move of the record, after an opening of three moves:
+//     the first `left` is Black's, with one increment of Black's and none for the opening.
+#[test]
+fn what_is_left_is_what_the_next_ask_was_told_when_black_moves_first() {
+    let opening = opening(START_FEN, &["e2e4", "e7e5", "g1f3"]);
+    let mut white = Scripted::new(IVORY, vec![slow(ms(30), "f1c4"), at_once("d2d3")]);
+    let mut black = Scripted::new(EBONY, vec![slow(ms(60), "b8c6"), slow(ms(20), "g8f6")]);
+    let time_control = uneven();
+    let record = play(&mut white, &mut black, &opening, Some(time_control));
+    // Black's script ends after two moves, so its third ask gives no move
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(texts(&played(&record)), ["b8c6", "f1c4", "g8f6", "d2d3"]);
+
+    let asks = asks_in_order(&black, &white);
+    assert_eq!(asks.len(), 5, "one ask per move and the one without a move");
+    assert_left_is_what_the_next_asks_told(&record, &asks, false);
+
+    let first = record.moves()[0];
+    assert_eq!(first.left, Some(asks[1].black_left));
+    assert_eq!(
+        first.left,
+        Some(time_control.black.time - first.used + time_control.black.increment)
+    );
+}
+
+// 24. A position with Black to move and no opening moves: the first `left` is Black's here too.
+#[test]
+fn what_is_left_is_what_the_next_ask_was_told_from_a_position_with_black_to_move() {
+    let mut white = Scripted::new(IVORY, vec![slow(ms(30), "e2e4")]);
+    let mut black = Scripted::new(EBONY, vec![slow(ms(50), "e7e5"), at_once("b8c6")]);
+    let record = play(
+        &mut white,
+        &mut black,
+        &opening(BLACK_MOVES_FIRST, &[]),
+        Some(uneven()),
+    );
+    // White's script ends after one move, so its second ask gives no move
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(texts(&played(&record)), ["e7e5", "e2e4", "b8c6"]);
+
+    let asks = asks_in_order(&black, &white);
+    assert_eq!(asks.len(), 4, "one ask per move and the one without a move");
+    assert_left_is_what_the_next_asks_told(&record, &asks, false);
+}
+
+// 25. Nobody is asked after the mate, so no ask shows what is left after the last moves: it is
+//     the starting time, less the times of that side's moves, plus one increment per move.
+#[test]
+fn what_is_left_after_the_last_move_of_a_game_is_rebuilt_from_the_record() {
+    let time_control = uneven();
+    let mut white = Scripted::new(IVORY, vec![slow(ms(40), "f2f3"), slow(ms(20), "g2g4")]);
+    let mut black = Scripted::new(EBONY, vec![slow(ms(30), "e7e5"), slow(ms(60), "d8h4")]);
+    let record = play(&mut white, &mut black, &from_start(), Some(time_control));
+    assert_eq!(record.reason(), Reason::Checkmate);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
+
+    let moves = record.moves();
+    // Black's mate, the last move of the game
+    let black_used = moves[1].used + moves[3].used;
+    assert_eq!(
+        moves[3].left,
+        Some(time_control.black.time - black_used + 2 * time_control.black.increment)
+    );
+    // White's last move: only Black's first ask after it would have shown it, and the last ask
+    // of the game (Black's) did
+    let white_used = moves[0].used + moves[2].used;
+    assert_eq!(
+        moves[2].left,
+        Some(time_control.white.time - white_used + 2 * time_control.white.increment)
+    );
+    assert_eq!(moves[2].left, Some(black.told(1).white_left));
+    // step by step: down by the time used, up by the increment
+    assert_eq!(
+        moves[3].left,
+        Some(moves[1].left.expect("a timed game") - moves[3].used + time_control.black.increment)
+    );
+}
+
+// 26. White has 50 ms, answers after 150 ms and survives by a large margin: its clock counts as
+//     zero before the increment, so exactly the increment is left, and that is what Black is
+//     told. White's next move starts from there.
+#[test]
+fn a_move_over_its_clock_but_inside_the_margin_leaves_exactly_the_increment() {
+    let increment = ms(300);
+    let time_control = TimeControl {
+        white: SideTime {
+            time: ms(50),
+            increment,
+        },
+        black: side(PLENTY),
+        margin: ms(600),
+    };
+    let mut white = Scripted::new(IVORY, vec![slow(ms(150), "e2e4"), at_once("g1f3")]);
+    let mut black = Scripted::plays(EBONY, &["e7e5"]);
+    let record = play(&mut white, &mut black, &from_start(), Some(time_control));
+    // Black's script ends after one move, so its second ask gives no move
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
+
+    let moves = record.moves();
+    assert!(moves[0].used > ms(50), "{:?}", moves[0].used);
+    assert_eq!(moves[0].left, Some(increment));
+    assert_eq!(black.told(0).white_left, increment);
+    assert_eq!(white.told(1).white_left, increment);
+    assert_eq!(moves[2].left, Some(increment - moves[2].used + increment));
+    assert_eq!(
+        black.told(1).white_left,
+        increment - moves[2].used + increment
+    );
+}
+
+// 27. The same without an increment: nothing at all is left, which is `Some(0)` and not `None`.
+#[test]
+fn a_move_inside_the_margin_without_an_increment_leaves_zero() {
+    let time_control = TimeControl {
+        white: side(ms(50)),
+        black: side(PLENTY),
+        margin: ms(600),
+    };
+    let mut white = Scripted::new(IVORY, vec![slow(ms(150), "e2e4")]);
+    let mut black = Scripted::plays(EBONY, &[]);
+    let record = play(&mut white, &mut black, &from_start(), Some(time_control));
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
+    assert_eq!(record.moves()[0].left, Some(Duration::ZERO));
+    assert_eq!(black.told(0).white_left, Duration::ZERO);
+}
+
+// 28. An increment larger than the time used puts the clock above where it started: White has
+//     1 s + 2 s and plays at once, so more than 1 s is left after its move, and more again after
+//     the next.
+#[test]
+fn what_is_left_can_be_above_the_starting_time() {
+    let white_clock = SideTime {
+        time: Duration::from_secs(1),
+        increment: Duration::from_secs(2),
+    };
+    let mut white = Scripted::plays(IVORY, &["e2e4", "g1f3"]);
+    let mut black = Scripted::plays(EBONY, &["e7e5", "b8c6"]);
+    let record = play(
+        &mut white,
+        &mut black,
+        &from_start(),
+        Some(control(white_clock, side(PLENTY))),
+    );
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(record.moves().len(), 4);
+
+    let moves = record.moves();
+    let first = moves[0].left.expect("a timed game");
+    let second = moves[2].left.expect("a timed game");
+    assert!(first > white_clock.time, "{first:?}");
+    assert_eq!(
+        first,
+        white_clock.time - moves[0].used + white_clock.increment
+    );
+    assert!(second > first, "{second:?} after {first:?}");
+    assert_eq!(second, first - moves[2].used + white_clock.increment);
+}
+
+// 29. Without an increment the clock only goes down, by exactly the time of each move, and only
+//     by the mover's own time: White's 120 ms per move are not in what Black has left.
+#[test]
+fn without_an_increment_what_is_left_goes_down_by_exactly_the_time_used() {
+    let black_time = Duration::from_secs(5);
+    let mut white = Scripted::new(IVORY, vec![slow(SLOW, "e2e4"), slow(SLOW, "g1f3")]);
+    let mut black = Scripted::plays(EBONY, &["e7e5", "b8c6"]);
+    let record = play(
+        &mut white,
+        &mut black,
+        &from_start(),
+        Some(control(side(PLENTY), side(black_time))),
+    );
+    assert_eq!(record.reason(), Reason::NoMove);
+    assert_eq!(record.moves().len(), 4);
+
+    let moves = record.moves();
+    let left = |place: usize| moves[place].left.expect("a timed game");
+    assert_eq!(left(0), PLENTY - moves[0].used);
+    assert_eq!(left(2), left(0) - moves[2].used);
+    assert!(left(2) <= PLENTY - 2 * SLOW, "{:?}", left(2));
+    assert_eq!(left(1), black_time - moves[1].used);
+    assert_eq!(left(3), left(1) - moves[3].used);
+    assert!(
+        left(3) > black_time - 2 * QUICK,
+        "Black played at once and has {:?} of {black_time:?} left",
+        left(3)
+    );
+}
+
+// 30. A game lost on time: the moves played before the late answer have what was left after
+//     them, and the late answer took nothing off. What the loser has left in the record is what
+//     it was told on the ask it answered too late.
+#[test]
+fn the_moves_before_a_time_out_have_what_was_left_and_the_late_answer_changes_nothing() {
+    let time_control = TimeControl {
+        white: SideTime {
+            time: PLENTY,
+            increment: ms(500),
+        },
+        black: SideTime {
+            time: ms(60),
+            increment: ms(10),
+        },
+        margin: Duration::ZERO,
+    };
+    let mut white = Scripted::new(IVORY, vec![slow(ms(40), "e2e4"), at_once("g1f3")]);
+    let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(LATE, "b8c6")]);
+    let record = play(&mut white, &mut black, &from_start(), Some(time_control));
+    assert_eq!(record.reason(), Reason::Timeout);
+    assert_eq!(record.result(), GameResult::WhiteWins);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
+
+    let asks = asks_in_order(&white, &black);
+    assert_eq!(asks.len(), 4, "one ask per move and the late one");
+    assert_left_is_what_the_next_asks_told(&record, &asks, true);
+    let moves = record.moves();
+    assert!(moves.iter().all(|played| played.left.is_some()));
+    // Black's only move in the record, and the clock of its late ask
+    assert_eq!(moves[1].left, Some(black.told(1).black_left));
+    assert_eq!(moves[1].left, Some(ms(60) - moves[1].used + ms(10)));
+}
+
+// 31. An illegal move and no move end the game without being played, with clocks and without:
+//     the moves before them keep what was left (or `None`), and nothing is added for the answer.
+#[test]
+fn an_illegal_move_and_no_move_leave_nothing_in_the_record() {
+    for time_control in [Some(uneven()), None] {
+        for (answer, reason) in [
+            (Answer::Raw(not_legal_for_white()), Reason::IllegalMove),
+            (Answer::Nothing, Reason::NoMove),
+        ] {
+            let mut white = Scripted::new(IVORY, vec![at_once("e2e4"), after(ms(50), answer)]);
+            let mut black = Scripted::new(EBONY, vec![slow(ms(30), "e7e5")]);
+            let record = play(&mut white, &mut black, &from_start(), time_control);
+            assert_eq!(record.reason(), reason);
+            let moves = record.moves();
+            assert_eq!(moves.len(), 2, "{reason:?}");
+            let Some(control) = time_control else {
+                assert_eq!(lefts(&record), [None, None], "{reason:?}");
+                continue;
+            };
+            assert_eq!(
+                moves[0].left,
+                Some(control.white.time - moves[0].used + control.white.increment),
+                "{reason:?}"
+            );
+            assert_eq!(
+                moves[1].left,
+                Some(control.black.time - moves[1].used + control.black.increment),
+                "{reason:?}"
+            );
+            // the ask that ended the game was told the same clocks
+            assert_eq!(Some(white.told(1).white_left), moves[0].left, "{reason:?}");
+            assert_eq!(Some(white.told(1).black_left), moves[1].left, "{reason:?}");
+        }
+    }
+}
+
+// 32. The record handed to the store has the same played moves as the returned one: the move,
+//     its time and what was left, for every move. The store gives the same back.
+#[test]
+fn the_saved_record_has_the_same_played_moves_as_the_returned_one() {
+    for time_control in [Some(uneven()), None] {
+        let mut white = Scripted::new(IVORY, vec![slow(ms(40), "f2f3"), at_once("g2g4")]);
+        let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(ms(60), "d8h4")]);
+        let mut store = MemoryStore::default();
+        let record = play_game(
+            &mut white,
+            &mut black,
+            &from_start(),
+            time_control,
+            &mut store,
+        )
+        .expect("the game must end with a record");
+        assert_eq!(record.moves().len(), 4);
+
+        assert_eq!(store.saved.len(), 1);
+        let saved = &store.saved[0];
+        assert_eq!(saved.moves(), record.moves());
+        for (place, (kept, given)) in saved.moves().iter().zip(record.moves()).enumerate() {
+            assert!(kept == given, "move {place}: {kept:?} and {given:?}");
+            assert_eq!(kept.mv, given.mv, "move {place}");
+            assert_eq!(kept.used, given.used, "move {place}");
+            assert_eq!(kept.left, given.left, "move {place}");
+        }
+        assert_eq!(lefts(saved), lefts(&record));
+        let kept = store.games().expect("the store gives its games");
+        assert_eq!(kept[0].moves(), record.moves());
+    }
 }

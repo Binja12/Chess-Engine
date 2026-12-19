@@ -14,7 +14,7 @@ use board::position::Position;
 use engine_api::{Engine, SearchLimits};
 
 use crate::openings::Opening;
-use crate::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use crate::store::{GameRecord, GameResult, PlayedMove, Reason, Store, StoreError};
 
 /// The clock of one side when the game starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,8 +158,6 @@ pub fn play_game(
     let margin = time_control.map_or(Duration::ZERO, |control| control.margin);
 
     let mut moves = Vec::new();
-    // the time each move of `moves` took
-    let mut move_times = Vec::new();
     let (result, reason) = loop {
         if let Some(end) = ending(&mut pos) {
             break end;
@@ -185,19 +183,25 @@ pub fn play_game(
             break (win_for(other(mover)), Reason::IllegalMove);
         }
         pos.make_move(mv);
-        moves.push(mv);
-        move_times.push(used);
+        moves.push(PlayedMove {
+            mv,
+            used,
+            left: clock.map(|clock| match mover {
+                Color::White => clock.white_left,
+                Color::Black => clock.black_left,
+            }),
+        });
     };
 
     let record = GameRecord::new(
         white.name(),
         black.name(),
         opening.clone(),
+        time_control,
         moves,
         result,
         reason,
-    )
-    .timed(time_control, move_times);
+    );
     store.save_game(&record).map_err(GameError::Store)?;
     Ok(record)
 }

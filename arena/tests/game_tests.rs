@@ -166,6 +166,11 @@ fn texts(moves: &[Move]) -> Vec<String> {
     moves.iter().map(|mv| mv.to_string()).collect()
 }
 
+/// The moves of `record` without their times, in the order they were played.
+fn played(record: &GameRecord) -> Vec<Move> {
+    record.moves().iter().map(|played| played.mv).collect()
+}
+
 /// True if the game in `pos` is over by any rule: checkmate, stalemate or one of the three draws.
 fn is_over(pos: &mut Position) -> bool {
     pos.is_checkmate()
@@ -473,8 +478,8 @@ fn assert_driven(events: &[Event], opening: &Opening, record: &GameRecord) {
         assert_eq!(engine, to_move, "question {place} went to the wrong engine");
         assert_eq!(position.to_fen(), pos.to_fen(), "question {place}");
         assert_eq!(*n, 1, "an engine is asked for one move");
-        if let Some(&mv) = record.moves().get(place) {
-            pos.make_move(mv);
+        if let Some(played) = record.moves().get(place) {
+            pos.make_move(played.mv);
         }
     }
 }
@@ -496,7 +501,7 @@ fn times_asked(events: &[Event], name: &str) -> usize {
 fn assert_ended_by_the_rules(record: &GameRecord, game: &str) {
     let opening = record.opening();
     let mut pos = position_after(opening.start(), opening.moves());
-    for (place, &mv) in record.moves().iter().enumerate() {
+    for (place, mv) in played(record).into_iter().enumerate() {
         assert!(
             !is_over(&mut pos),
             "{game}: move {place} was played after the game was over, in {}",
@@ -558,7 +563,7 @@ fn checkmate_by_white_is_a_win_for_white() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), SCHOLARS_MATE);
+    assert_eq!(texts(&played(&record)), SCHOLARS_MATE);
 }
 
 // 2. Black gives checkmate (fool's mate): Black wins.
@@ -569,7 +574,7 @@ fn checkmate_by_black_is_a_win_for_black() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::BlackWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
 }
 
 // 3. White's move leaves Black without a legal move and not in check: a draw by stalemate.
@@ -585,7 +590,7 @@ fn stalemate_is_a_draw() {
     );
     assert_eq!(record.result(), GameResult::Draw);
     assert_eq!(record.reason(), Reason::Stalemate);
-    assert_eq!(texts(record.moves()), ["g2g6"]);
+    assert_eq!(texts(&played(&record)), ["g2g6"]);
 }
 
 // 4. The 100th half-move without a capture or a pawn move ends the game, and the 99th does not:
@@ -602,7 +607,7 @@ fn the_fifty_move_rule_is_a_draw() {
     );
     assert_eq!(record.result(), GameResult::Draw);
     assert_eq!(record.reason(), Reason::FiftyMoves);
-    assert_eq!(texts(record.moves()), ["a1a2", "e8e7"]);
+    assert_eq!(texts(&played(&record)), ["a1a2", "e8e7"]);
 }
 
 // 5. The start position comes back a third time on the 8th move: a draw by repetition, and not
@@ -614,7 +619,7 @@ fn threefold_repetition_is_a_draw() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::Draw);
     assert_eq!(record.reason(), Reason::Repetition);
-    assert_eq!(texts(record.moves()), KNIGHTS_OUT_AND_BACK_TWICE);
+    assert_eq!(texts(&played(&record)), KNIGHTS_OUT_AND_BACK_TWICE);
 }
 
 // 6. The king takes the last piece: only the kings are left, a draw.
@@ -630,7 +635,7 @@ fn insufficient_material_is_a_draw() {
     );
     assert_eq!(record.result(), GameResult::Draw);
     assert_eq!(record.reason(), Reason::InsufficientMaterial);
-    assert_eq!(texts(record.moves()), ["e1d2"]);
+    assert_eq!(texts(&played(&record)), ["e1d2"]);
 }
 
 // 7. White answers with a move that is not legal (a pawn from e2 to e5): White loses, the move
@@ -659,7 +664,7 @@ fn an_illegal_move_by_black_loses_the_game() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::IllegalMove);
-    assert_eq!(texts(record.moves()), ["e2e4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
 }
 
 // 9. White answers with no move while it has legal ones: White loses.
@@ -685,7 +690,7 @@ fn no_move_by_black_loses_the_game() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "d2d4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "d2d4"]);
 }
 
 // ---------- more about the endings ----------
@@ -703,7 +708,7 @@ fn a_mate_on_the_move_that_completes_the_fifty_moves_is_a_checkmate() {
     );
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), ["a1a8"]);
+    assert_eq!(texts(&played(&record)), ["a1a8"]);
 }
 
 // 12. A pawn move on the 100th half-move starts the count again: the game goes on (here until
@@ -721,7 +726,7 @@ fn a_pawn_move_on_the_100th_half_move_is_not_a_draw() {
     );
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["a2a3"]);
+    assert_eq!(texts(&played(&record)), ["a2a3"]);
 }
 
 // 13. A move that leaves the mover's own king in check is not legal: the pinned knight moves away.
@@ -747,7 +752,7 @@ fn a_move_of_the_other_sides_piece_loses_the_game() {
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::IllegalMove);
-    assert_eq!(texts(record.moves()), ["e2e4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
 }
 
 // 15. A promotion is played as the engine gave it: the new queen mates.
@@ -763,8 +768,8 @@ fn a_promotion_can_give_checkmate() {
     );
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), ["c7c8q"]);
-    assert_eq!(record.moves()[0].promotion(), Some(PieceKind::Queen));
+    assert_eq!(texts(&played(&record)), ["c7c8q"]);
+    assert_eq!(record.moves()[0].mv.promotion(), Some(PieceKind::Queen));
 }
 
 // 16. An engine that answers with several moves plays the first one.
@@ -782,7 +787,7 @@ fn the_first_move_of_an_answer_is_played() {
     let mut black = Scripted::plays(EBONY, &log, &["e7e5", "d8h4"]);
     let record = play(&mut white, &mut black, &from_start(), &log);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
 }
 
 // ---------- the opening ----------
@@ -797,7 +802,7 @@ fn the_openings_moves_are_played_first_and_are_not_in_the_record() {
     let record = play(&mut white, &mut black, &opening, &log);
     assert_eq!(record.result(), GameResult::BlackWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), ["g2g4", "d8h4"]);
+    assert_eq!(texts(&played(&record)), ["g2g4", "d8h4"]);
     assert_eq!(texts(record.opening().moves()), ["f2f3", "e7e5"]);
 
     let after_opening = position_after(opening.start(), opening.moves());
@@ -821,7 +826,7 @@ fn black_is_asked_first_after_an_opening_with_an_odd_number_of_moves() {
     let record = play(&mut white, &mut black, &opening, &log);
     assert_eq!(record.result(), GameResult::BlackWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), ["e7e5", "g2g4", "d8h4"]);
+    assert_eq!(texts(&played(&record)), ["e7e5", "g2g4", "d8h4"]);
 
     let events = events_since(&log, 0);
     assert!(matches!(&events[2], Event::Asked { engine, .. } if engine == EBONY));
@@ -843,7 +848,7 @@ fn black_is_asked_first_from_a_fen_with_black_to_move() {
     );
     assert_eq!(record.result(), GameResult::BlackWins);
     assert_eq!(record.reason(), Reason::Checkmate);
-    assert_eq!(texts(record.moves()), ["a8a1"]);
+    assert_eq!(texts(&played(&record)), ["a8a1"]);
 
     let events = events_since(&log, 0);
     assert_eq!(times_asked(&events, EBONY), 1);
@@ -860,7 +865,7 @@ fn positions_of_the_opening_count_for_the_repetition() {
     let record = play(&mut white, &mut black, &opening, &log);
     assert_eq!(record.result(), GameResult::Draw);
     assert_eq!(record.reason(), Reason::Repetition);
-    assert_eq!(texts(record.moves()), ["f3g1", "f6g8"]);
+    assert_eq!(texts(&played(&record)), ["f3g1", "f6g8"]);
 }
 
 // ---------- how the engines are driven ----------
@@ -922,7 +927,7 @@ fn the_engines_get_a_position_that_carries_the_games_history() {
             panic!("only questions after the two new_game calls");
         };
         // `==` on positions compares the history too
-        let played = position_after(opening.start(), &record.moves()[..place]);
+        let played = position_after(opening.start(), &played(&record)[..place]);
         assert_eq!(*position, played, "question {place}");
     }
     // from what Black got before the last move, that move is seen to repeat a third time
@@ -949,7 +954,7 @@ fn the_history_the_engines_get_starts_at_the_openings_start() {
         panic!("the last call must be a question");
     };
     let mut all_moves = opening.moves().to_vec();
-    all_moves.push(record.moves()[0]);
+    all_moves.push(record.moves()[0].mv);
     assert_eq!(*position, position_after(opening.start(), &all_moves));
     let mut after_last = position.clone();
     after_last.make_move(legal(position, "f6g8"));
@@ -1043,7 +1048,7 @@ fn the_game_is_saved_once_and_is_the_returned_record() {
     assert_eq!(saved.white(), IVORY);
     assert_eq!(saved.black(), EBONY);
     assert_eq!(saved.opening(), &opening);
-    assert_eq!(texts(saved.moves()), ["e7e5", "g2g4", "d8h4"]);
+    assert_eq!(texts(&played(saved)), ["e7e5", "g2g4", "d8h4"]);
     assert_eq!(saved.result(), GameResult::BlackWins);
     assert_eq!(saved.reason(), Reason::Checkmate);
     assert_same_record(saved, &record);

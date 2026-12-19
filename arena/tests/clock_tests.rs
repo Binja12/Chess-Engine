@@ -122,6 +122,11 @@ fn texts(moves: &[Move]) -> Vec<String> {
     moves.iter().map(|mv| mv.to_string()).collect()
 }
 
+/// The moves of `record` without their times, in the order they were played.
+fn played(record: &GameRecord) -> Vec<Move> {
+    record.moves().iter().map(|played| played.mv).collect()
+}
+
 /// A move that is not legal in the start position: a white pawn from e2 to e5.
 fn not_legal_for_white() -> Move {
     Move::new(square("e2"), square("e5"), QUIET)
@@ -342,7 +347,7 @@ fn white_runs_out_of_time_and_black_wins() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert!(record.moves().is_empty(), "{:?}", texts(record.moves()));
+    assert!(record.moves().is_empty(), "{:?}", texts(&played(&record)));
     assert!(black.asks.is_empty(), "Black must not be asked");
 }
 
@@ -360,7 +365,7 @@ fn black_runs_out_of_time_and_white_wins() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert_eq!(texts(record.moves()), ["e2e4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
     assert_eq!(white.asks.len(), 1, "White must not be asked again");
 }
 
@@ -385,11 +390,11 @@ fn the_time_of_every_move_adds_up_until_the_clock_runs_out() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::BlackWins);
-    let played = record.moves().len();
+    let count = record.moves().len();
     assert!(
-        played == 2 || played == 4,
+        count == 2 || count == 4,
         "White must run out on its second or third move: {:?}",
-        texts(record.moves())
+        texts(&played(&record))
     );
 }
 
@@ -424,7 +429,7 @@ fn a_move_that_arrives_in_time_does_not_lose() {
     );
     assert_eq!(record.reason(), Reason::Checkmate);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
 }
 
 // 6. With generous clocks and nobody slow, a timed game ends by the board as usual.
@@ -435,7 +440,7 @@ fn a_timed_game_ends_by_the_board_when_nobody_runs_out() {
     let record = play(&mut white, &mut black, &from_start(), Some(generous()));
     assert_eq!(record.reason(), Reason::Checkmate);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
 }
 
 // ---------- the time is checked before the answer ----------
@@ -454,7 +459,7 @@ fn a_late_mating_move_by_white_loses_on_time() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert!(record.moves().is_empty(), "{:?}", texts(record.moves()));
+    assert!(record.moves().is_empty(), "{:?}", texts(&played(&record)));
 }
 
 // 8. The same for Black, which is also the first to move here.
@@ -470,7 +475,7 @@ fn a_late_mating_move_by_black_loses_on_time() {
     );
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert!(record.moves().is_empty(), "{:?}", texts(record.moves()));
+    assert!(record.moves().is_empty(), "{:?}", texts(&played(&record)));
     assert!(white.asks.is_empty(), "White must not be asked");
 }
 
@@ -538,7 +543,7 @@ fn without_an_increment_the_slow_second_move_loses_on_time() {
     let record = play_with_whites_increment(Duration::ZERO);
     assert_eq!(record.reason(), Reason::Timeout);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5"]);
 }
 
 // 12. The same game with 400 ms added after each of White's moves: the second move is in time,
@@ -548,7 +553,7 @@ fn the_increment_of_the_first_move_saves_the_slow_second_move() {
     let record = play_with_whites_increment(ms(400));
     assert_eq!(record.reason(), Reason::NoMove);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
 }
 
 // 13. The increment comes after a move that was in time: it does not save the move that was
@@ -602,7 +607,7 @@ fn a_little_over_the_time_survives_with_a_large_margin() {
     let record = play_with_margin(ms(600));
     assert_eq!(record.reason(), Reason::NoMove);
     assert_eq!(record.result(), GameResult::WhiteWins);
-    assert_eq!(texts(record.moves()), ["e2e4"]);
+    assert_eq!(texts(&played(&record)), ["e2e4"]);
 }
 
 // 16. The margin is a limit too: far over the time plus the margin still loses.
@@ -703,7 +708,7 @@ fn the_players_are_told_what_both_sides_have_left_and_both_increments() {
     );
     // White's script ends after two moves, so its third ask gives no move
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["e2e4", "e7e5", "g1f3", "b8c6"]);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3", "b8c6"]);
     assert_eq!(white.asks.len(), 3);
     assert_eq!(black.asks.len(), 2);
 
@@ -777,7 +782,7 @@ fn the_openings_moves_cost_no_time() {
         Some(control(white_clock, black_clock)),
     );
     assert_eq!(record.reason(), Reason::NoMove);
-    assert_eq!(texts(record.moves()), ["b8c6"]);
+    assert_eq!(texts(&played(&record)), ["b8c6"]);
 
     let first = black.told(0);
     assert_eq!(first.white_left, white_clock.time);
@@ -798,7 +803,7 @@ fn an_untimed_game_tells_no_clock_and_nobody_loses_on_time() {
     let record = play(&mut white, &mut black, &from_start(), None);
     assert_eq!(record.reason(), Reason::Checkmate);
     assert_eq!(record.result(), GameResult::BlackWins);
-    assert_eq!(texts(record.moves()), FOOLS_MATE);
+    assert_eq!(texts(&played(&record)), FOOLS_MATE);
     assert_eq!(white.asks, [None, None]);
     assert_eq!(black.asks, [None, None]);
 }
@@ -827,7 +832,7 @@ fn a_game_lost_on_time_is_saved_once_and_is_the_returned_record() {
     assert_eq!(saved.white(), IVORY);
     assert_eq!(saved.black(), EBONY);
     assert_eq!(saved.opening(), &opening);
-    assert_eq!(texts(saved.moves()), ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(texts(&played(saved)), ["e2e4", "e7e5", "g1f3"]);
     assert_eq!(saved.result(), GameResult::WhiteWins);
     assert_eq!(saved.reason(), Reason::Timeout);
     assert_same_record(saved, &record);
