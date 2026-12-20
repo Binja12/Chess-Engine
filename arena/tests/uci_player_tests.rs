@@ -1014,7 +1014,9 @@ fn every_command_is_one_line_ending_in_a_newline() {
     let program = Program::new().announcing(&[HASH]).playing(&["e2e4"]);
     let options = [option("Hash", OptionSetting::Spin(64))];
     let mut player = connect(&program, &options, DEPTH_5);
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let at = moment(START_FEN, &[]);
     assert_eq!(ask(&mut player, &at, None), Some(legal(&at.pos, "e2e4")));
     drop(player);
@@ -1056,11 +1058,15 @@ fn answers_ending_in_crlf_and_spaces_are_read_the_same() {
         ]
     );
 
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let at = moment(START_FEN, &[]);
     assert_eq!(ask(&mut player, &at, None), Some(legal(&at.pos, "e2e4")));
 
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let at = moment(PAWN_ON_A7, &[]);
     assert_eq!(ask(&mut player, &at, None), Some(legal(&at.pos, "a7a8q")));
     assert!(
@@ -1078,7 +1084,9 @@ fn answers_ending_in_crlf_and_spaces_are_read_the_same() {
 fn a_new_game_sends_ucinewgame_then_isready_and_reads_readyok() {
     let program = Program::new();
     let mut player = connect(&program, &[], DEPTH_5);
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     assert_eq!(
         program.commands(),
         ["uci", "isready", "ucinewgame", "isready"]
@@ -1089,7 +1097,9 @@ fn a_new_game_sends_ucinewgame_then_isready_and_reads_readyok() {
         program.unread()
     );
 
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     assert_eq!(program.commands()[4..], ["ucinewgame", "isready"]);
     assert!(
         program.unread().is_empty(),
@@ -1107,7 +1117,9 @@ fn a_new_game_reads_up_to_readyok() {
         .saying("isready", &["info string clearing the hash", "", "readyok"])
         .playing(&["g1f3"]);
     let mut player = connect(&program, &[], DEPTH_5);
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     assert!(
         program.unread().is_empty(),
         "not read: {:?}",
@@ -1205,7 +1217,9 @@ fn a_start_from_a_fen_with_black_to_move() {
 fn every_move_of_a_game_sends_the_whole_list_again() {
     let program = Program::new().playing(&["e2e4", "g1f3", "f1c4"]);
     let mut player = connect(&program, &[], DEPTH_5);
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let before = program.commands().len();
 
     let so_far: [&[&str]; 3] = [&[], &["e2e4", "e7e5"], &["e2e4", "e7e5", "g1f3", "b8c6"]];
@@ -1235,14 +1249,18 @@ fn a_second_game_sends_its_own_start_and_moves() {
     let program = Program::new().playing(&["g1f3", "a8a1"]);
     let mut player = connect(&program, &[], DEPTH_5);
 
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let first = moment(START_FEN, &["e2e4", "e7e5"]);
     assert_eq!(
         ask(&mut player, &first, None),
         Some(legal(&first.pos, "g1f3"))
     );
 
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     let second = moment(BLACK_MATES_IN_ONE, &[]);
     assert_eq!(
         ask(&mut player, &second, None),
@@ -1380,9 +1398,18 @@ fn times_are_whole_milliseconds_rounded_down() {
 // 33. A clock at zero is sent as `0`: a side without time left, and no increments.
 #[test]
 fn a_clock_at_zero_is_sent_as_zero() {
+    // White is asked without time left: only the line it sends is checked here, since there is
+    // no time to wait for the answer
+    let at = moment(START_FEN, &[]);
+    let (_, sent) = ask_once(
+        &at,
+        Some(clock_ms(0, 5_000, 0, 0)),
+        limits(None, None, None),
+        &["bestmove e2e4"],
+    );
     assert_eq!(
-        go_line(Some(clock_ms(0, 5_000, 0, 0)), limits(None, None, None)),
-        "go wtime 0 btime 5000 winc 0 binc 0"
+        sent.last().map(String::as_str),
+        Some("go wtime 0 btime 5000 winc 0 binc 0")
     );
     assert_eq!(
         go_line(Some(clock_ms(5_000, 0, 0, 0)), limits(Some(3), None, None)),
@@ -1675,7 +1702,9 @@ fn dropping_the_player_sends_quit() {
 fn dropping_the_player_after_a_game_sends_quit_last() {
     let program = Program::new().playing(&["e2e4", "g1f3"]);
     let mut player = connect(&program, &[], DEPTH_5);
-    player.new_game();
+    player
+        .new_game()
+        .expect("the player is ready for a new game");
     for (moves, answer) in [(&[][..], "e2e4"), (&["e2e4", "e7e5"][..], "g1f3")] {
         let at = moment(START_FEN, moves);
         assert_eq!(ask(&mut player, &at, None), Some(legal(&at.pos, answer)));

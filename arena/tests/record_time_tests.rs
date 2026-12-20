@@ -257,7 +257,9 @@ impl Player for Scripted {
     }
 
     /// Nothing to do: a script does not care which game it is in.
-    fn new_game(&mut self) {}
+    fn new_game(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Keeps the clock it was told, waits as the next step says and gives its answer.
     fn next_move(

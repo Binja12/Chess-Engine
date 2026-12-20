@@ -229,8 +229,9 @@ impl Player for Scripted {
     }
 
     /// Counts the call.
-    fn new_game(&mut self) {
+    fn new_game(&mut self) -> Result<(), String> {
         self.new_games += 1;
+        Ok(())
     }
 
     /// Keeps the clock it was told, waits as the next step says and gives its answer.

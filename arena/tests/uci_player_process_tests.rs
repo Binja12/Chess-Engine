@@ -315,7 +315,9 @@ fn engine_a_answers_a_legal_move_from_the_start_position() {
     within_the_timeout(|| {
         let mut player = start_uci("ab-depth-2", &["ab"], DEPTH_2);
         assert_eq!(player.name(), "ab-depth-2");
-        player.new_game();
+        player
+            .new_game()
+            .expect("the player is ready for a new game");
         assert_answers_a_legal_move(&mut player, START_FEN, &[], None);
     });
 }
@@ -327,11 +329,15 @@ fn engine_a_answers_for_the_position_it_is_given() {
     uci_binary();
     within_the_timeout(|| {
         let mut player = start_uci("ab", &["ab"], DEPTH_1);
-        player.new_game();
+        player
+            .new_game()
+            .expect("the player is ready for a new game");
         assert_answers_a_legal_move(&mut player, START_FEN, &["e2e4"], None);
         assert_answers_a_legal_move(&mut player, START_FEN, &["e2e4", "e7e5", "g1f3"], None);
 
-        player.new_game();
+        player
+            .new_game()
+            .expect("the player is ready for a new game");
         assert_answers_a_legal_move(&mut player, BLACK_MATES_IN_ONE, &[], None);
     });
 }
@@ -342,7 +348,9 @@ fn the_random_engine_told_a_clock_answers_a_legal_move() {
     uci_binary();
     within_the_timeout(|| {
         let mut player = start_uci("random", &["random"], NO_LIMITS);
-        player.new_game();
+        player
+            .new_game()
+            .expect("the player is ready for a new game");
         let clock = Clock::new(
             Duration::from_secs(120),
             Duration::from_secs(119),
@@ -380,7 +388,9 @@ fn dropping_a_player_after_a_move_ends_its_process() {
     uci_binary();
     within_the_timeout(|| {
         let mut player = start_uci("ab", &["ab"], DEPTH_1);
-        player.new_game();
+        player
+            .new_game()
+            .expect("the player is ready for a new game");
         assert_answers_a_legal_move(&mut player, START_FEN, &[], None);
         let process_id = player
             .process_id()

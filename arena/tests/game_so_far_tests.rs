@@ -170,7 +170,9 @@ impl Player for Scripted {
     }
 
     /// Nothing to forget: the script goes on.
-    fn new_game(&mut self) {}
+    fn new_game(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Writes what it is given to the log and plays the next move of its script.
     fn next_move(

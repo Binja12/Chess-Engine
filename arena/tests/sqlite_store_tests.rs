@@ -659,7 +659,9 @@ impl Player for Scripted {
     }
 
     /// Nothing to do: a script does not care which game it is in.
-    fn new_game(&mut self) {}
+    fn new_game(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// The next move of the script, or no move when the script has run out.
     fn next_move(

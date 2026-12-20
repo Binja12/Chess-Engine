@@ -139,8 +139,10 @@ pub trait Player {
     /// The player's name, as it is written in the game's record.
     fn name(&self) -> &str;
 
-    /// Tells the player a new game starts: the next position comes from another game.
-    fn new_game(&mut self);
+    /// Tells the player a new game starts: the next position comes from another game. `Err` with
+    /// what went wrong when the player cannot play (a program that is gone or does not answer):
+    /// the game is then not played.
+    fn new_game(&mut self) -> Result<(), String>;
 
     /// The player's move in `pos`, which carries the game's history. The call waits until the
     /// player has answered. `None` when it gives no move, which loses the game.
@@ -181,9 +183,11 @@ impl Player for EnginePlayer<'_> {
         self.engine.name()
     }
 
-    /// Passes the new game on to the engine (UCI `ucinewgame`).
-    fn new_game(&mut self) {
+    /// Passes the new game on to the engine (UCI `ucinewgame`). An engine in this program is
+    /// always ready.
+    fn new_game(&mut self) -> Result<(), String> {
         self.engine.new_game();
+        Ok(())
     }
 
     /// The first move of the engine's answer when it is asked for one move with its limits. The
@@ -209,11 +213,18 @@ pub enum GameError {
     OpeningEndsGame(usize),
     /// The finished game could not be saved.
     Store(StoreError),
+    /// A player was not ready for the new game, so the game was not played and nothing is saved.
+    NotReady {
+        /// The name of the player that was not ready.
+        player: String,
+        /// What went wrong, in the player's words.
+        problem: String,
+    },
 }
 
 impl fmt::Display for GameError {
-    /// Writes the error as `opening 12: the game is already over after its moves`, or as the
-    /// store's own text.
+    /// Writes the error as `opening 12: the game is already over after its moves`, as the
+    /// store's own text, or as `NAME is not ready: PROBLEM`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GameError::OpeningEndsGame(place) => {
@@ -223,6 +234,9 @@ impl fmt::Display for GameError {
                 )
             }
             GameError::Store(error) => write!(f, "{error}"),
+            GameError::NotReady { player, problem } => {
+                write!(f, "{player} is not ready: {problem}")
+            }
         }
     }
 }
@@ -231,7 +245,8 @@ impl fmt::Display for GameError {
 /// record: the players' names, the opening, the moves the players played with the time each
 /// took, the result and the reason.
 ///
-/// Both players are told a new game starts, then the side to move is asked for its move, in a
+/// Both players are told a new game starts; when one of them is not ready for it, no game is
+/// played and nothing is saved. Then the side to move is asked for its move, in a
 /// position that carries the game's history and with the game so far (the opening's start
 /// position and every move since), and the loop waits for the answer. An answer that
 /// is not a legal move, or no answer, loses the game.
@@ -251,8 +266,8 @@ pub fn play_game(
     if ending(&mut pos).is_some() {
         return Err(GameError::OpeningEndsGame(1));
     }
-    white.new_game();
-    black.new_game();
+    ready_for_new_game(white)?;
+    ready_for_new_game(black)?;
 
     // what both sides have left, kept up to date move by move; `None` in a game without clocks
     let mut clock = time_control.map(|control| Clock {
@@ -310,6 +325,14 @@ pub fn play_game(
     );
     store.save_game(&record).map_err(GameError::Store)?;
     Ok(record)
+}
+
+/// Tells `player` a new game starts. The error names the player when it is not ready.
+fn ready_for_new_game(player: &mut dyn Player) -> Result<(), GameError> {
+    player.new_game().map_err(|problem| GameError::NotReady {
+        player: player.name().to_string(),
+        problem,
+    })
 }
 
 /// Checks `openings` before any game is played from them: the first one after whose moves the
