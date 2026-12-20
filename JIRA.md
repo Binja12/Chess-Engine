@@ -211,6 +211,8 @@ Done when: the `arena` crate plays one game between any two `Engine`s from param
 Done when: one command plays a match of N games between two engines from parameters (games, limits, openings, each opening with both colors) and saves it: every game with its moves, result, reason and parameters, and the match totals (wins, draws, losses, score); a saved match can be read back and gives the same totals.
 - Match parameters and the opening list
 - Saved format (decided in this story)
+  - *decided 2026-12-20:* games are kept in a SQLite database file (crate `rusqlite` with SQLite built in: no install, no container), behind the `Store` contract. One table `games`, one row per game: `id`, `white`, `black`, `time_control` (one text, `120+1 120+1 0`: White's time and increment, Black's, the margin, in seconds; empty in a game without clocks), `start` (FEN), `opening` (its moves, `e2e4 e7e5`), `moves` (one text, one entry per played move: `e2e4 3.12 117.88` is the move, the seconds it took and the seconds left; entries separated by `, `), `result` (`1-0`, `0-1`, `1/2-1/2`) and `reason`. Times read back exactly as they were saved. The database carries a format number (1). PGN is an export from the database, not the storage. Not in the table yet: the match a game belongs to, the seed and the engine versions.
+- SQLite store (`SqliteStore`): open or create the file, save a game, read all games back — *added 2026-12-20*
 - Match totals
 - Read-back test
 

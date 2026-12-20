@@ -10,11 +10,11 @@
 //! - [`engines::EngineRegistry`]: turns an engine's name into an engine that can play;
 //! - [`store::Store`]: saves played games and gives them back;
 //! - [`game::play_game`]: plays one game between two engines and hands it to the store.
+//! - [`sqlite_store::SqliteStore`]: the `Store` that keeps games in a SQLite database file.
 //!
 //! The engines themselves are behind `engine_api::Engine`, which already exists.
 //!
-//! `EngineRegistry` and `Store` have no implementations yet, so the `arena` program plays no
-//! game yet.
+//! `EngineRegistry` has no implementation yet, so the `arena` program plays no game yet.
 
 pub mod book;
 pub mod config;
@@ -23,4 +23,5 @@ pub mod game;
 pub mod openings;
 pub mod pgn;
 mod rng;
+pub mod sqlite_store;
 pub mod store;
