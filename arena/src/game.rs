@@ -20,21 +20,65 @@ use crate::store::{GameRecord, GameResult, PlayedMove, Reason, Store, StoreError
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SideTime {
     /// The time the side starts with, for the whole game.
-    pub time: Duration,
+    time: Duration,
     /// The time it gets back after each of its moves.
-    pub increment: Duration,
+    increment: Duration,
+}
+
+impl SideTime {
+    /// The clock of a side that starts with `time` and gets `increment` back after each move.
+    pub fn new(time: Duration, increment: Duration) -> SideTime {
+        SideTime { time, increment }
+    }
+
+    /// The time the side starts with, for the whole game.
+    pub fn time(&self) -> Duration {
+        self.time
+    }
+
+    /// The time the side gets back after each of its moves.
+    pub fn increment(&self) -> Duration {
+        self.increment
+    }
 }
 
 /// The clocks of a timed game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeControl {
     /// White's clock.
-    pub white: SideTime,
+    white: SideTime,
     /// Black's clock.
-    pub black: SideTime,
+    black: SideTime,
     /// How far below zero a clock may go before the side loses: for the delay between a program
     /// answering and the arena reading it. Zero means none.
-    pub margin: Duration,
+    margin: Duration,
+}
+
+impl TimeControl {
+    /// The clocks of a game: `white`'s, `black`'s, and how far below zero a clock may go before
+    /// its side loses (`margin`, zero for none).
+    pub fn new(white: SideTime, black: SideTime, margin: Duration) -> TimeControl {
+        TimeControl {
+            white,
+            black,
+            margin,
+        }
+    }
+
+    /// White's clock.
+    pub fn white(&self) -> SideTime {
+        self.white
+    }
+
+    /// Black's clock.
+    pub fn black(&self) -> SideTime {
+        self.black
+    }
+
+    /// How far below zero a clock may go before the side loses. Zero means none.
+    pub fn margin(&self) -> Duration {
+        self.margin
+    }
 }
 
 /// What a player is told about the clocks when it is asked for a move (UCI `go wtime btime winc
@@ -42,13 +86,51 @@ pub struct TimeControl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
     /// The time White has left.
-    pub white_left: Duration,
+    white_left: Duration,
     /// The time Black has left.
-    pub black_left: Duration,
+    black_left: Duration,
     /// What White gets back after each move.
-    pub white_increment: Duration,
+    white_increment: Duration,
     /// What Black gets back after each move.
-    pub black_increment: Duration,
+    black_increment: Duration,
+}
+
+impl Clock {
+    /// The clocks as a player is told them: what each side has left, and what each side gets
+    /// back after a move.
+    pub fn new(
+        white_left: Duration,
+        black_left: Duration,
+        white_increment: Duration,
+        black_increment: Duration,
+    ) -> Clock {
+        Clock {
+            white_left,
+            black_left,
+            white_increment,
+            black_increment,
+        }
+    }
+
+    /// The time White has left.
+    pub fn white_left(&self) -> Duration {
+        self.white_left
+    }
+
+    /// The time Black has left.
+    pub fn black_left(&self) -> Duration {
+        self.black_left
+    }
+
+    /// What White gets back after each move.
+    pub fn white_increment(&self) -> Duration {
+        self.white_increment
+    }
+
+    /// What Black gets back after each move.
+    pub fn black_increment(&self) -> Duration {
+        self.black_increment
+    }
 }
 
 /// Anyone who can play one side of a game: an engine now, a person later. The game loop only
@@ -71,9 +153,16 @@ pub trait Player {
 /// An engine as a player: on every move it is asked for its one best move, with its limits.
 pub struct EnginePlayer<'a> {
     /// The engine that plays.
-    pub engine: &'a mut dyn Engine,
+    engine: &'a mut dyn Engine,
     /// When each of its searches has to end.
-    pub limits: SearchLimits,
+    limits: SearchLimits,
+}
+
+impl<'a> EnginePlayer<'a> {
+    /// The player that asks `engine` for its moves, each search ending by `limits`.
+    pub fn new(engine: &'a mut dyn Engine, limits: SearchLimits) -> EnginePlayer<'a> {
+        EnginePlayer { engine, limits }
+    }
 }
 
 impl Player for EnginePlayer<'_> {
@@ -183,14 +272,11 @@ pub fn play_game(
             break (win_for(other(mover)), Reason::IllegalMove);
         }
         pos.make_move(mv);
-        moves.push(PlayedMove {
-            mv,
-            used,
-            left: clock.map(|clock| match mover {
-                Color::White => clock.white_left,
-                Color::Black => clock.black_left,
-            }),
+        let left = clock.map(|clock| match mover {
+            Color::White => clock.white_left,
+            Color::Black => clock.black_left,
         });
+        moves.push(PlayedMove::new(mv, used, left));
     };
 
     let record = GameRecord::new(

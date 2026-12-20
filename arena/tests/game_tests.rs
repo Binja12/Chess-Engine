@@ -168,7 +168,7 @@ fn texts(moves: &[Move]) -> Vec<String> {
 
 /// The moves of `record` without their times, in the order they were played.
 fn played(record: &GameRecord) -> Vec<Move> {
-    record.moves().iter().map(|played| played.mv).collect()
+    record.moves().iter().map(|played| played.mv()).collect()
 }
 
 /// True if the game in `pos` is over by any rule: checkmate, stalemate or one of the three draws.
@@ -390,14 +390,8 @@ fn try_play(
     opening: &Opening,
 ) -> (Result<GameRecord, GameError>, MemoryStore) {
     let mut store = MemoryStore::default();
-    let mut white = EnginePlayer {
-        engine: white,
-        limits: white_limits,
-    };
-    let mut black = EnginePlayer {
-        engine: black,
-        limits: black_limits,
-    };
+    let mut white = EnginePlayer::new(white, white_limits);
+    let mut black = EnginePlayer::new(black, black_limits);
     let result = play_game(&mut white, &mut black, opening, None, &mut store);
     (result, store)
 }
@@ -479,7 +473,7 @@ fn assert_driven(events: &[Event], opening: &Opening, record: &GameRecord) {
         assert_eq!(position.to_fen(), pos.to_fen(), "question {place}");
         assert_eq!(*n, 1, "an engine is asked for one move");
         if let Some(played) = record.moves().get(place) {
-            pos.make_move(played.mv);
+            pos.make_move(played.mv());
         }
     }
 }
@@ -769,7 +763,7 @@ fn a_promotion_can_give_checkmate() {
     assert_eq!(record.result(), GameResult::WhiteWins);
     assert_eq!(record.reason(), Reason::Checkmate);
     assert_eq!(texts(&played(&record)), ["c7c8q"]);
-    assert_eq!(record.moves()[0].mv.promotion(), Some(PieceKind::Queen));
+    assert_eq!(record.moves()[0].mv().promotion(), Some(PieceKind::Queen));
 }
 
 // 16. An engine that answers with several moves plays the first one.
@@ -954,7 +948,7 @@ fn the_history_the_engines_get_starts_at_the_openings_start() {
         panic!("the last call must be a question");
     };
     let mut all_moves = opening.moves().to_vec();
-    all_moves.push(record.moves()[0].mv);
+    all_moves.push(record.moves()[0].mv());
     assert_eq!(*position, position_after(opening.start(), &all_moves));
     let mut after_last = position.clone();
     after_last.make_move(legal(position, "f6g8"));
@@ -1087,14 +1081,8 @@ fn a_store_that_fails_is_an_error() {
     let (mut white, mut black) = engines_for(&FOOLS_MATE, Color::White, &log);
     let mut store = FailingStore::default();
     let result = play_game(
-        &mut EnginePlayer {
-            engine: &mut white,
-            limits: ANY_LIMITS,
-        },
-        &mut EnginePlayer {
-            engine: &mut black,
-            limits: ANY_LIMITS,
-        },
+        &mut EnginePlayer::new(&mut white, ANY_LIMITS),
+        &mut EnginePlayer::new(&mut black, ANY_LIMITS),
         &from_start(),
         None,
         &mut store,

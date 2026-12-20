@@ -36,12 +36,36 @@ pub enum Reason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayedMove {
     /// The move.
-    pub mv: Move,
+    mv: Move,
     /// The time the player took for it, from being asked to its answer.
-    pub used: Duration,
+    used: Duration,
     /// What the player's clock showed after the move, its increment added. `None` in a game
     /// without clocks.
-    pub left: Option<Duration>,
+    left: Option<Duration>,
+}
+
+impl PlayedMove {
+    /// The move `mv`, which took its player `used`, and after which the player's clock showed
+    /// `left` (`None` in a game without clocks).
+    pub fn new(mv: Move, used: Duration, left: Option<Duration>) -> PlayedMove {
+        PlayedMove { mv, used, left }
+    }
+
+    /// The move.
+    pub fn mv(&self) -> Move {
+        self.mv
+    }
+
+    /// The time the player took for the move, from being asked to its answer.
+    pub fn used(&self) -> Duration {
+        self.used
+    }
+
+    /// What the player's clock showed after the move, its increment added. `None` in a game
+    /// without clocks.
+    pub fn left(&self) -> Option<Duration> {
+        self.left
+    }
 }
 
 /// One played game: who played, from which opening, the moves, and how it ended.
