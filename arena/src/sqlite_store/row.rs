@@ -185,9 +185,10 @@ fn value_of<T: Copy>(table: &[(T, &'static str)], text: &str) -> Option<T> {
 /// One played move as its entry in the `moves` column: `e2e4 3.12 117.88`, or `e2e4 3.12` when
 /// it has no clock.
 fn entry(played: &PlayedMove) -> String {
-    match played.left {
-        Some(left) => format!("{} {} {}", played.mv, seconds(played.used), seconds(left)),
-        None => format!("{} {}", played.mv, seconds(played.used)),
+    let (mv, used) = (played.mv(), seconds(played.used()));
+    match played.left() {
+        Some(left) => format!("{mv} {used} {}", seconds(left)),
+        None => format!("{mv} {used}"),
     }
 }
 
@@ -201,12 +202,12 @@ fn played_move(pos: &mut Position, text: &str) -> Result<PlayedMove, String> {
         _ => return Err(format!("move entry `{text}` does not have 2 or 3 parts")),
     };
     let time = |text: &str| duration(text).ok_or(format!("time `{text}` is not understood"));
-    let played = PlayedMove {
-        mv: play(pos, mv).ok_or(format!("move `{mv}` is not legal"))?,
-        used: time(used)?,
-        left: left.map(time).transpose()?,
-    };
-    Ok(played)
+    let mv = play(pos, mv).ok_or(format!("move `{mv}` is not legal"))?;
+    Ok(PlayedMove::new(
+        mv,
+        time(used)?,
+        left.map(time).transpose()?,
+    ))
 }
 
 /// Plays the legal move of `pos` that is written `text` (`e2e4`, `e7e8q`) and gives it. `None`,
@@ -220,12 +221,12 @@ fn play(pos: &mut Position, text: &str) -> Option<Move> {
 
 /// A time control as text: `120+1 120+1 0` (White, Black, the margin).
 fn time_control_text(control: TimeControl) -> String {
-    let side = |side: SideTime| format!("{}+{}", seconds(side.time), seconds(side.increment));
+    let side = |side: SideTime| format!("{}+{}", seconds(side.time()), seconds(side.increment()));
     format!(
         "{} {} {}",
-        side(control.white),
-        side(control.black),
-        seconds(control.margin)
+        side(control.white()),
+        side(control.black()),
+        seconds(control.margin())
     )
 }
 
@@ -234,20 +235,17 @@ fn time_control_text(control: TimeControl) -> String {
 fn time_control(text: &str) -> Option<TimeControl> {
     let side = |text: &str| {
         let (time, increment) = text.split_once('+')?;
-        Some(SideTime {
-            time: duration(time)?,
-            increment: duration(increment)?,
-        })
+        Some(SideTime::new(duration(time)?, duration(increment)?))
     };
     let parts: Vec<&str> = text.split(' ').collect();
     let [white, black, margin] = parts[..] else {
         return None;
     };
-    Some(TimeControl {
-        white: side(white)?,
-        black: side(black)?,
-        margin: duration(margin)?,
-    })
+    Some(TimeControl::new(
+        side(white)?,
+        side(black)?,
+        duration(margin)?,
+    ))
 }
 
 /// A time as seconds in text, exact to the nanosecond: `120`, `3.12`, `0.000000001`.

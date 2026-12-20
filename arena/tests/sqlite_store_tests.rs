@@ -179,16 +179,12 @@ fn precise(seconds: u64, nanos: u32) -> Duration {
 
 /// A side's clock with `time` and `increment`.
 fn side(time: Duration, increment: Duration) -> SideTime {
-    SideTime { time, increment }
+    SideTime::new(time, increment)
 }
 
 /// The time control where both sides have `time` and `increment`, with no margin.
 fn both_sides(time: Duration, increment: Duration) -> TimeControl {
-    TimeControl {
-        white: side(time, increment),
-        black: side(time, increment),
-        margin: Duration::ZERO,
-    }
+    TimeControl::new(side(time, increment), side(time, increment), Duration::ZERO)
 }
 
 // ---------- positions, moves, openings and games ----------
@@ -239,7 +235,7 @@ fn texts(moves: &[Move]) -> Vec<String> {
 
 /// The moves of `record` without their times, in the order they were played.
 fn played(record: &GameRecord) -> Vec<Move> {
-    record.moves().iter().map(|played| played.mv).collect()
+    record.moves().iter().map(|played| played.mv()).collect()
 }
 
 /// The record of a game between `white` and `black` from `opening`, in which `moves` were played
@@ -261,7 +257,7 @@ fn record(
     for &(text, used, left) in moves {
         let mv = legal(&pos, text);
         pos.make_move(mv);
-        played.push(PlayedMove { mv, used, left });
+        played.push(PlayedMove::new(mv, used, left));
     }
     GameRecord::new(white, black, opening, time_control, played, result, reason)
 }
@@ -293,11 +289,11 @@ fn small_timed_game() -> GameRecord {
         IVORY,
         EBONY,
         opening(START_FEN, &["e2e4", "e7e5"]),
-        Some(TimeControl {
-            white: side(secs(120), secs(1)),
-            black: side(secs(60), ms(500)),
-            margin: ms(50),
-        }),
+        Some(TimeControl::new(
+            side(secs(120), secs(1)),
+            side(secs(60), ms(500)),
+            ms(50),
+        )),
         &[
             ("g1f3", ms(3_120), Some(ms(117_880))),
             ("b8c6", ms(500), Some(secs(60))),
@@ -402,13 +398,15 @@ fn assert_same_game(kept: &GameRecord, saved: &GameRecord, what: &str) {
         "{what}: the played moves"
     );
     for (place, (kept, saved)) in kept.moves().iter().zip(saved.moves()).enumerate() {
-        assert_eq!(kept.mv, saved.mv, "{what}: played move {place}");
+        assert_eq!(kept.mv(), saved.mv(), "{what}: played move {place}");
         assert_eq!(
-            kept.used, saved.used,
+            kept.used(),
+            saved.used(),
             "{what}: the time used for played move {place}"
         );
         assert_eq!(
-            kept.left, saved.left,
+            kept.left(),
+            saved.left(),
             "{what}: the time left after played move {place}"
         );
     }
@@ -765,18 +763,18 @@ fn a_timed_game_reads_back_as_it_was_saved() {
     let control = kept[0]
         .time_control()
         .expect("a timed game has its time control");
-    assert_eq!(control.white.time, secs(120));
-    assert_eq!(control.white.increment, secs(1));
-    assert_eq!(control.black.time, secs(60));
-    assert_eq!(control.black.increment, ms(500));
-    assert_eq!(control.margin, ms(50));
+    assert_eq!(control.white().time(), secs(120));
+    assert_eq!(control.white().increment(), secs(1));
+    assert_eq!(control.black().time(), secs(60));
+    assert_eq!(control.black().increment(), ms(500));
+    assert_eq!(control.margin(), ms(50));
     assert_eq!(texts(&played(&kept[0])), ["g1f3", "b8c6", "f1c4"]);
-    assert_eq!(kept[0].moves()[0].used, ms(3_120));
-    assert_eq!(kept[0].moves()[0].left, Some(ms(117_880)));
-    assert_eq!(kept[0].moves()[1].used, ms(500));
-    assert_eq!(kept[0].moves()[1].left, Some(secs(60)));
-    assert_eq!(kept[0].moves()[2].used, Duration::ZERO);
-    assert_eq!(kept[0].moves()[2].left, Some(ms(118_880)));
+    assert_eq!(kept[0].moves()[0].used(), ms(3_120));
+    assert_eq!(kept[0].moves()[0].left(), Some(ms(117_880)));
+    assert_eq!(kept[0].moves()[1].used(), ms(500));
+    assert_eq!(kept[0].moves()[1].left(), Some(secs(60)));
+    assert_eq!(kept[0].moves()[2].used(), Duration::ZERO);
+    assert_eq!(kept[0].moves()[2].left(), Some(ms(118_880)));
     assert_eq!(kept[0].result(), GameResult::WhiteWins);
     assert_eq!(kept[0].reason(), Reason::Timeout);
 }
@@ -797,10 +795,10 @@ fn a_game_without_clocks_reads_back_as_it_was_saved() {
     assert_eq!(kept[0].time_control(), None);
     assert_eq!(texts(&played(&kept[0])), FOOLS_MATE);
     for (place, played) in kept[0].moves().iter().enumerate() {
-        assert_eq!(played.left, None, "move {place}");
+        assert_eq!(played.left(), None, "move {place}");
     }
-    assert_eq!(kept[0].moves()[0].used, precise(0, 1));
-    assert_eq!(kept[0].moves()[3].used, ms(1_500));
+    assert_eq!(kept[0].moves()[0].used(), precise(0, 1));
+    assert_eq!(kept[0].moves()[3].used(), ms(1_500));
 }
 
 // 7. A game in which no move was played reads back with no moves, with clocks and without, and
@@ -1042,11 +1040,11 @@ fn a_game_played_by_the_arena_is_kept_as_it_was_returned() {
     let folder = TestFolder::new("played");
     let file = folder.db();
     let time_controls = [
-        Some(TimeControl {
-            white: side(secs(10), ms(100)),
-            black: side(secs(5), ms(200)),
-            margin: ms(50),
-        }),
+        Some(TimeControl::new(
+            side(secs(10), ms(100)),
+            side(secs(5), ms(200)),
+            ms(50),
+        )),
         None,
     ];
     let mut returned = Vec::new();
@@ -1468,11 +1466,7 @@ fn the_names_of_white_and_black_are_not_mixed_up() {
 fn different_clocks_for_white_and_black_and_a_margin_read_back() {
     let folder = TestFolder::new("uneven_clocks");
     let file = folder.db();
-    let time_control = TimeControl {
-        white: side(secs(300), secs(3)),
-        black: side(secs(45), ms(700)),
-        margin: ms(25),
-    };
+    let time_control = TimeControl::new(side(secs(300), secs(3)), side(secs(45), ms(700)), ms(25));
     let game = game_with_times(time_control, secs(4), secs(299));
     save_into(&file, std::slice::from_ref(&game));
 
@@ -1482,11 +1476,11 @@ fn different_clocks_for_white_and_black_and_a_margin_read_back() {
     let control = kept[0]
         .time_control()
         .expect("a timed game has its time control");
-    assert_eq!(control.white.time, secs(300));
-    assert_eq!(control.white.increment, secs(3));
-    assert_eq!(control.black.time, secs(45));
-    assert_eq!(control.black.increment, ms(700));
-    assert_eq!(control.margin, ms(25));
+    assert_eq!(control.white().time(), secs(300));
+    assert_eq!(control.white().increment(), secs(3));
+    assert_eq!(control.black().time(), secs(45));
+    assert_eq!(control.black().increment(), ms(700));
+    assert_eq!(control.margin(), ms(25));
     assert_eq!(
         only_row(&file).time_control.as_deref(),
         Some("300+3 45+0.7 0.025")
@@ -1497,11 +1491,11 @@ fn different_clocks_for_white_and_black_and_a_margin_read_back() {
 //     the time a move took and in what was left after it.
 #[test]
 fn times_down_to_one_nanosecond_read_back_exactly() {
-    let time_control = TimeControl {
-        white: side(precise(1, 1), precise(0, 1)),
-        black: side(precise(0, 999_999_999), precise(0, 123_456_789)),
-        margin: precise(0, 1),
-    };
+    let time_control = TimeControl::new(
+        side(precise(1, 1), precise(0, 1)),
+        side(precise(0, 999_999_999), precise(0, 123_456_789)),
+        precise(0, 1),
+    );
     let game = record(
         IVORY,
         EBONY,
@@ -1544,9 +1538,9 @@ fn a_time_of_zero_reads_back_as_zero() {
 
     assert_same_games(&kept, std::slice::from_ref(&game));
     assert_eq!(kept[0].time_control(), Some(nothing));
-    assert_eq!(kept[0].moves()[0].used, Duration::ZERO);
+    assert_eq!(kept[0].moves()[0].used(), Duration::ZERO);
     assert_eq!(
-        kept[0].moves()[0].left,
+        kept[0].moves()[0].left(),
         Some(Duration::ZERO),
         "nothing left is zero, not no clock"
     );
@@ -1559,11 +1553,11 @@ fn a_time_of_zero_reads_back_as_zero() {
 //     took a day, and hundreds of hours left.
 #[test]
 fn very_long_times_read_back_exactly() {
-    let time_control = TimeControl {
-        white: side(precise(3_596_400, 123_456_789), secs(3_600)),
-        black: side(secs(360_000), precise(7_200, 1)),
-        margin: secs(86_400),
-    };
+    let time_control = TimeControl::new(
+        side(precise(3_596_400, 123_456_789), secs(3_600)),
+        side(secs(360_000), precise(7_200, 1)),
+        secs(86_400),
+    );
     let game = record(
         IVORY,
         EBONY,
@@ -1621,11 +1615,7 @@ fn seconds_are_written_without_zeros_at_the_end_of_the_fraction() {
     let games: Vec<GameRecord> = table
         .iter()
         .map(|&(time, _)| {
-            let time_control = TimeControl {
-                white: side(time, time),
-                black: side(time, time),
-                margin: time,
-            };
+            let time_control = TimeControl::new(side(time, time), side(time, time), time);
             game_with_times(time_control, time, time)
         })
         .collect();
