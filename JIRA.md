@@ -216,13 +216,20 @@ Done when: a finished game is saved in a database file with its names, opening, 
 **B10 Matches and match totals** (3) — *split from B2 on 2026-12-20*
 Done when: one command plays a match of N games between two engines from parameters (games, limits, openings, each opening with both colors) and saves it in the store of B2: every game with its moves, result, reason and parameters, and the match totals (wins, draws, losses, score); a saved match can be read back and gives the same totals.
 - Match parameters and the opening list
+  - *decided 2026-12-20:* the limits per move: a match type gives the default, and an engine's own setting in `[engines.NAME]` wins for that engine.
+  - *decided 2026-12-20:* a book match type without a seed takes a new seed when the match starts, and the seed is saved with the match.
+  - *decided 2026-12-20:* B3 (the UCI adapter) is done before B10, so that B10 ends with a command that plays a match.
 - Match totals
 - Read-back test
 
 **B3 External UCI engines as players** (3)
-Done when: any UCI program plays as an `Engine` through an adapter: the Stockfish exe plays a full match against Engine A (we expect to lose); our own `uci` binary driven through the adapter plays the same moves as the same engine called directly.
+Done when: any UCI program plays as a `Player` through an adapter: the Stockfish exe plays a full match against Engine A (we expect to lose); our own `uci` binary driven through the adapter plays the same moves as the same engine called directly.
 - Stockfish downloaded, its path noted in README
 - Adapter: start the program, `uci` / `isready`, `setoption`, `position` + `go`, read `bestmove`
+  - *decided 2026-12-20:* the adapter is a `Player` (`UciPlayer`), not an `Engine`: the clock only arrives at `Player::next_move`. The `Engine` trait stays as it is, and an engine that is Rust code still plays through `EnginePlayer`.
+  - *decided 2026-12-20:* the game loop passes the game so far to `next_move`, next to the position: the opening's start position and every move since. The adapter sends them as `position fen <start> moves ...`, so the program sees repetitions. `Position` does not keep its moves.
+  - *decided 2026-12-20:* a UCI engine plays under its name in `arena.toml`, not the program's `id name`.
+  - *decided 2026-12-20:* the adapter's protocol part works on any reader and writer, so its tests script the program's answers in memory; a few tests start our real `uci` binary.
 - A program that crashes, hangs or sends an illegal move loses the game
 - Test against our own UCI binary
 

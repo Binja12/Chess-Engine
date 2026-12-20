@@ -145,9 +145,19 @@ pub trait Player {
     /// The player's move in `pos`, which carries the game's history. The call waits until the
     /// player has answered. `None` when it gives no move, which loses the game.
     ///
+    /// `start` and `moves` are the game so far: the opening's start position, and the opening's
+    /// moves followed by every move played since, in order. Playing `moves` from `start` gives
+    /// `pos`. A player that keeps no board of its own (a UCI program) is told the game this way.
+    ///
     /// `clock` is what both sides have left as the player is asked, or `None` in a game without
     /// clocks. The time until the answer comes off the player's own clock.
-    fn next_move(&mut self, pos: &Position, clock: Option<Clock>) -> Option<Move>;
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        start: &Position,
+        moves: &[Move],
+        clock: Option<Clock>,
+    ) -> Option<Move>;
 }
 
 /// An engine as a player: on every move it is asked for its one best move, with its limits.
@@ -177,9 +187,15 @@ impl Player for EnginePlayer<'_> {
     }
 
     /// The first move of the engine's answer when it is asked for one move with its limits. The
-    /// clock is not used: the engine searches by its limits (a program behind UCI is told the
-    /// clock by its adapter).
-    fn next_move(&mut self, pos: &Position, _clock: Option<Clock>) -> Option<Move> {
+    /// game so far is not used: `pos` carries its history. The clock is not used either: the
+    /// engine searches by its limits (a program behind UCI is told the clock by its adapter).
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        _start: &Position,
+        _moves: &[Move],
+        _clock: Option<Clock>,
+    ) -> Option<Move> {
         let answer = self.engine.get_moves(pos, 1, Some(self.limits));
         answer.first().copied()
     }
@@ -216,7 +232,8 @@ impl fmt::Display for GameError {
 /// took, the result and the reason.
 ///
 /// Both players are told a new game starts, then the side to move is asked for its move, in a
-/// position that carries the game's history, and the loop waits for the answer. An answer that
+/// position that carries the game's history and with the game so far (the opening's start
+/// position and every move since), and the loop waits for the answer. An answer that
 /// is not a legal move, or no answer, loses the game.
 ///
 /// With a `time_control` the loop is also the arbiter of the clocks: the time a player takes
@@ -247,6 +264,8 @@ pub fn play_game(
     let margin = time_control.map_or(Duration::ZERO, |control| control.margin);
 
     let mut moves = Vec::new();
+    // the game so far, as the players are told it: the opening's moves, then every move played
+    let mut so_far = opening.moves().to_vec();
     let (result, reason) = loop {
         if let Some(end) = ending(&mut pos) {
             break end;
@@ -254,8 +273,8 @@ pub fn play_game(
         let mover = pos.side_to_move();
         let asked = Instant::now();
         let answer = match mover {
-            Color::White => white.next_move(&pos, clock),
-            Color::Black => black.next_move(&pos, clock),
+            Color::White => white.next_move(&pos, opening.start(), &so_far, clock),
+            Color::Black => black.next_move(&pos, opening.start(), &so_far, clock),
         };
         let used = asked.elapsed();
         // the clock comes first: a late answer loses whatever it is
@@ -272,6 +291,7 @@ pub fn play_game(
             break (win_for(other(mover)), Reason::IllegalMove);
         }
         pos.make_move(mv);
+        so_far.push(mv);
         let left = clock.map(|clock| match mover {
             Color::White => clock.white_left,
             Color::Black => clock.black_left,

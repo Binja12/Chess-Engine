@@ -11,6 +11,7 @@
 //! - [`store::Store`]: saves played games and gives them back;
 //! - [`game::play_game`]: plays one game between two engines and hands it to the store.
 //! - [`sqlite_store::SqliteStore`]: the `Store` that keeps games in a SQLite database file.
+//! - [`uci_player::UciPlayer`]: an outside UCI program (Stockfish, our `uci` binary) as a player.
 //!
 //! The engines themselves are behind `engine_api::Engine`, which already exists.
 //!
@@ -25,3 +26,4 @@ pub mod pgn;
 mod rng;
 pub mod sqlite_store;
 pub mod store;
+pub mod uci_player;
