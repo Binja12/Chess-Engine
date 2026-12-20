@@ -200,19 +200,22 @@ Done when: the `arena` crate plays one game between any two `Engine`s from param
   - *decided 2026-12-18:* the arena keeps the clock (added to B1): a game has an optional time control (time and increment for each side; none means a game without clocks). The time a player takes for a move comes off its clock, and the increment is added after a move that arrived in time. A clock below zero loses (`Timeout`), checked before the move is looked at; the margin after zero is 0. A time-out is a plain loss, also against a bare king. The player is told both clocks when it is asked (UCI `wtime btime winc binc`); `EnginePlayer` searches by its limits and does not use them, the UCI adapter (B3) passes them on. A player that never answers still hangs the game: B4.
   - *decided 2026-12-18:* the record of a game keeps its time control and one list of played moves, each with the move, the time it took (`used`, also in a game without clocks) and what its player's clock showed after it (`left`, none without clocks). The answer that ended a game without being played (late, illegal or missing) is not in the list. The PGN writer of B2 writes them as `[%emt]` and `[%clk]` comments and the time control as a header tag.
   - *decided 2026-12-18:* an illegal move loses at once, with no second try (what engine match tools do); a person's player (CE-33) asks again by itself before it answers.
-  - *decided 2026-12-17:* each side has its own limits per move. Where they come from (a default in the config, an engine's own setting) is B2.
+  - *decided 2026-12-17:* each side has its own limits per move. Where they come from (a default in the config, an engine's own setting) is B10.
   - *decided 2026-12-17:* the names in a game come from `Engine::name()`.
   - *decided 2026-12-17:* an opening that already ends the game is an error, and the opening list is checked for them before any game.
   - *decided 2026-12-17:* when a game ends it is handed to the `Store`; the store that writes files (PGN) is B2.
 - Result and reason
 - Tests with the random engine and Engine A
 
-**B2 Matches and saved match details** (3)
-Done when: one command plays a match of N games between two engines from parameters (games, limits, openings, each opening with both colors) and saves it: every game with its moves, result, reason and parameters, and the match totals (wins, draws, losses, score); a saved match can be read back and gives the same totals.
-- Match parameters and the opening list
+**B2 Saved games** (1) — *split on 2026-12-20: was "Matches and saved match details"; the matches moved to B10*
+Done when: a finished game is saved in a database file with its names, opening, time control, moves with their times, result and reason, and reads back equal to what was saved; the games are still there after the file is opened again; a file that is not a database, or a row that cannot be a game, is an error and not a crash.
 - Saved format (decided in this story)
   - *decided 2026-12-20:* games are kept in a SQLite database file (crate `rusqlite` with SQLite built in: no install, no container), behind the `Store` contract. One table `games`, one row per game: `id`, `white`, `black`, `time_control` (one text, `120+1 120+1 0`: White's time and increment, Black's, the margin, in seconds; empty in a game without clocks), `start` (FEN), `opening` (its moves, `e2e4 e7e5`), `moves` (one text, one entry per played move: `e2e4 3.12 117.88` is the move, the seconds it took and the seconds left; entries separated by `, `), `result` (`1-0`, `0-1`, `1/2-1/2`) and `reason`. Times read back exactly as they were saved. The database carries a format number (1). PGN is an export from the database, not the storage. Not in the table yet: the match a game belongs to, the seed and the engine versions.
 - SQLite store (`SqliteStore`): open or create the file, save a game, read all games back — *added 2026-12-20*
+
+**B10 Matches and match totals** (3) — *split from B2 on 2026-12-20*
+Done when: one command plays a match of N games between two engines from parameters (games, limits, openings, each opening with both colors) and saves it in the store of B2: every game with its moves, result, reason and parameters, and the match totals (wins, draws, losses, score); a saved match can be read back and gives the same totals.
+- Match parameters and the opening list
 - Match totals
 - Read-back test
 
@@ -396,7 +399,7 @@ Done when: final table of nodes/sec, time-to-depth, Elo at 1/2/4/8 threads, with
 *Matches, the match history and the rating table moved to E9 on 2026-12-15. What is left:*
 
 **CE-33 Arena CLI** (3)
-Done when: `arena play` (a person against an engine), `arena analyze <fen>` and `arena bestmoves <fen> --n 3` work and are documented. (`arena tournament` and `arena elo` are B2 and B6 in E9.)
+Done when: `arena play` (a person against an engine), `arena analyze <fen>` and `arena bestmoves <fen> --n 3` work and are documented. (`arena tournament` and `arena elo` are B10 and B6 in E9.)
 
 **CE-34 Elo pipeline** (3) — *now a cross-check of E9*
 Done when: a script runs cutechess-cli matches vs Stockfish at several UCI_Elo settings and Ordo/bayeselo produces a rating table for all engines; the table agrees with the E9 rating table within its error.
