@@ -150,6 +150,34 @@ Done when: same best moves as minimax at fixed depth on 50 positions, with node 
 
 Before any new engine version: a way to know whether an update is better than the version before it. Two engines play matches from parameters, every game is saved, and the results are kept per engine version. The same game runner later runs the self-play of Engine B (E6), so it must not depend on which engines play, or on UCI.
 
+**The arena is done when** — *decided 2026-12-17*
+1. An agent or a person runs the arena program and plays matches between engines: one command, no questions asked, an exit code that says whether it worked, errors on stderr.
+2. The arena updates the engines' Elo from every rated game, as the games are played.
+3. An agent or a person reads the information about the engines (names, ratings, history) from a file with a fixed, written-down format. Commands in the arena itself for this come later.
+4. Every game is saved with its moves, result, reason and parameters (seed, opening, time, engine versions), so a match can be run again and the ratings can be computed again from the saved games as a check.
+5. The arena keeps the clock: an engine that runs out of time loses. An engine that crashes, hangs or plays an illegal move loses its game and the match goes on; no engine processes are left behind. An interrupted match continues where it stopped.
+6. A rating belongs to an engine version (B5), not to an engine name.
+
+Later, not part of this epic: the arena as a server with a web page (live games, results, game archive, play an engine). The one thing to keep in mind until then: someone will want each move as it is played, not only the finished game.
+
+**Rating rules** — *decided 2026-12-17*
+- The rating updates as it goes (like chess.com), not once at the end of a match: the next opponent depends on the current rating.
+- Anchors: Stockfish at fixed strengths (1320, 1620, ...). An anchor's rating never changes.
+- Our engines start at 1000.
+- Match types:
+
+| Type | Input | Rated | What it is for |
+|---|---|---|---|
+| `rate` | one engine, and a limit of games (`rate ab 200`) | yes | plays the anchor nearest to the engine's current rating (starting at 1400, it plays 1320; from 1470 it plays 1620) until the rating settles or the limit is reached |
+| `adjust` | to decide | to decide | placeholder: how it will be used is not decided yet (first idea: two of our own engines, no Stockfish, both ratings move) |
+| `heu` | 6 games | no | is the engine worth a `rate` run |
+| `1v1` | one game | no | for fun |
+
+- Settled: the rating is within 30 Elo (up or down) of what it was 10 games ago. Both numbers are in the config.
+- The opponent only changes between opening pairs: an opening is played with both colors against the same opponent.
+- To decide: the size of one update (K), and the format of the file in point 3.
+- To re-read against these rules when their turn comes: B6 (its rating table was "Elo from all games"), B7 (the ladder had the random engine at the bottom) and B9.
+
 **CE-14 Engine A plays by depth and by time over UCI** (3) — *from E4, was "Iterative deepening and time control"*
 Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movetime` answers within 100 ms of its time (tested with `movetime 300` on 6 kinds of position, and with `movetime 150` move after move in one session); `stop` ends a running search with a legal `bestmove`.
 - `ab` in the UCI binary's list of engines
@@ -161,7 +189,21 @@ Done when: `uci ab` runs Engine A; `go depth N` searches N half-moves; `go movet
 **B1 One game between two engines** (3)
 Done when: the `arena` crate plays one game between any two `Engine`s from parameters (who is White, the limits per move, the start position or the opening moves) and returns the result with its reason; tests reach every ending: checkmate, stalemate, the 50-move rule, threefold repetition, insufficient material (the CE-257 rules), and an illegal or missing move, which loses the game.
 - `arena` crate and the game parameters
+- Arena contracts, each behind a trait so a part can be replaced without touching the others: `OpeningReader` (opening file text → openings), `EngineRegistry` (name → engine), `Store` (save games, read them back) — *added 2026-12-17*
+- Config file `arena.toml` (TOML): parallel games, storage, rating function, opening file, the engines by name (each a UCI program, our own engines too: `uci.exe ab`), the match types (games, openings from the book or the start position, time) — *added 2026-12-17*
+- Opening book `8moves_v3.pgn` (from the official-stockfish/books repository, not in git): downloaded again at launch when it is missing; a PGN reader for it; a random draw of openings per match type, each opening played with both colors (200 games = 100 openings) — *added 2026-12-17*
 - Game loop on the `Engine` trait
+  - *decided 2026-12-17:* the arena program plays child processes (UCI programs) only, through the adapter of B3, which is one `Engine`; engines that are Rust code in the same program are for tests and for the training of Engine B. The loop itself only knows the `Engine` trait.
+  - *decided 2026-12-17:* before the first move the loop tells both engines a new game starts (`new_game`, UCI `ucinewgame`), and every position it passes carries the game's history, as a GUI does.
+  - *decided 2026-12-18:* the loop plays two `Player`s (`name`, `new_game`, `next_move(pos)`, which waits for the player's move), not two engines: an engine plays through `EnginePlayer` (the engine and its limits), and a person can be another `Player` later (CE-33) without a change to the loop.
+  - *decided 2026-12-18:* when several endings hold at once, this order counts: no legal move (checkmate or stalemate), threefold repetition, the 50-move rule, insufficient material.
+  - *decided 2026-12-18:* the arena keeps the clock (added to B1): a game has an optional time control (time and increment for each side; none means a game without clocks). The time a player takes for a move comes off its clock, and the increment is added after a move that arrived in time. A clock below zero loses (`Timeout`), checked before the move is looked at; the margin after zero is 0. A time-out is a plain loss, also against a bare king. The player is told both clocks when it is asked (UCI `wtime btime winc binc`); `EnginePlayer` searches by its limits and does not use them, the UCI adapter (B3) passes them on. A player that never answers still hangs the game: B4.
+  - *decided 2026-12-18:* the record of a game keeps its time control and one list of played moves, each with the move, the time it took (`used`, also in a game without clocks) and what its player's clock showed after it (`left`, none without clocks). The answer that ended a game without being played (late, illegal or missing) is not in the list. The PGN writer of B2 writes them as `[%emt]` and `[%clk]` comments and the time control as a header tag.
+  - *decided 2026-12-18:* an illegal move loses at once, with no second try (what engine match tools do); a person's player (CE-33) asks again by itself before it answers.
+  - *decided 2026-12-17:* each side has its own limits per move. Where they come from (a default in the config, an engine's own setting) is B2.
+  - *decided 2026-12-17:* the names in a game come from `Engine::name()`.
+  - *decided 2026-12-17:* an opening that already ends the game is an error, and the opening list is checked for them before any game.
+  - *decided 2026-12-17:* when a game ends it is handed to the `Store`; the store that writes files (PGN) is B2.
 - Result and reason
 - Tests with the random engine and Engine A
 

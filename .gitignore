@@ -14,6 +14,10 @@ training/data/
 training/runs/
 *.pgn.gz
 
+# Downloaded opening book (the arena downloads it again when it is missing)
+openings/*.pgn
+openings/*.zip
+
 # Editors and OS
 .vscode/*
 !.vscode/settings.json

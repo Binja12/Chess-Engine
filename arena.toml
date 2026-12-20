@@ -1,0 +1,52 @@
+# The settings of the arena. Paths are read from the folder the arena is started in.
+
+[arena]
+# How many games are played at the same time: at most the logical processors of the machine.
+parallel_games = 6
+# Where played games are kept: a folder now, a database address later.
+storage = "results"
+# The rating function to use.
+rating = "elo"
+
+[openings]
+# The opening book. It is not in git: when it is missing, the arena downloads it again.
+file = "openings/8moves_v3.pgn"
+
+# The engines that can play, each under its name. Every engine is a UCI program: `program` is
+# the file to start, `args` what it is started with, and `options` the UCI options it is given
+# after it starts. Our own engines are the `uci` binary (build it with
+# `cargo build --release -p uci`), named by its argument.
+[engines.ab]
+program = "target/release/uci.exe"
+args = ["ab"]
+
+[engines.random]
+program = "target/release/uci.exe"
+args = ["random"]
+
+# The match types. `openings = "book"` draws games / 2 openings at random from the book and plays
+# each with both colors; `"start"` plays every game from the start position. A `seed` draws the
+# same openings on every run.
+[match_types.heu]
+games = 6
+openings = "book"
+time_seconds = 120
+increment_seconds = 1
+
+[match_types.rating]
+games = 200
+openings = "book"
+time_seconds = 120
+increment_seconds = 1
+
+[match_types.adjust]
+games = 100
+openings = "book"
+time_seconds = 120
+increment_seconds = 1
+
+[match_types.1v1]
+games = 1
+openings = "start"
+time_seconds = 120
+increment_seconds = 1

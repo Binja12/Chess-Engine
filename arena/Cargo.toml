@@ -1,0 +1,15 @@
+[package]
+name = "arena"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+board = { path = "../board" }
+engine-api = { path = "../engine-api" }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+# only the tests use real engines; the arena itself knows the `Engine` trait alone
+[dev-dependencies]
+engine-random = { path = "../engine-random" }
+engine-ab = { path = "../engine-ab" }
