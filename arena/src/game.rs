@@ -139,15 +139,27 @@ pub trait Player {
     /// The player's name, as it is written in the game's record.
     fn name(&self) -> &str;
 
-    /// Tells the player a new game starts: the next position comes from another game.
-    fn new_game(&mut self);
+    /// Tells the player a new game starts: the next position comes from another game. `Err` with
+    /// what went wrong when the player cannot play (a program that is gone or does not answer):
+    /// the game is then not played.
+    fn new_game(&mut self) -> Result<(), String>;
 
     /// The player's move in `pos`, which carries the game's history. The call waits until the
     /// player has answered. `None` when it gives no move, which loses the game.
     ///
+    /// `start` and `moves` are the game so far: the opening's start position, and the opening's
+    /// moves followed by every move played since, in order. Playing `moves` from `start` gives
+    /// `pos`. A player that keeps no board of its own (a UCI program) is told the game this way.
+    ///
     /// `clock` is what both sides have left as the player is asked, or `None` in a game without
     /// clocks. The time until the answer comes off the player's own clock.
-    fn next_move(&mut self, pos: &Position, clock: Option<Clock>) -> Option<Move>;
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        start: &Position,
+        moves: &[Move],
+        clock: Option<Clock>,
+    ) -> Option<Move>;
 }
 
 /// An engine as a player: on every move it is asked for its one best move, with its limits.
@@ -171,15 +183,23 @@ impl Player for EnginePlayer<'_> {
         self.engine.name()
     }
 
-    /// Passes the new game on to the engine (UCI `ucinewgame`).
-    fn new_game(&mut self) {
+    /// Passes the new game on to the engine (UCI `ucinewgame`). An engine in this program is
+    /// always ready.
+    fn new_game(&mut self) -> Result<(), String> {
         self.engine.new_game();
+        Ok(())
     }
 
     /// The first move of the engine's answer when it is asked for one move with its limits. The
-    /// clock is not used: the engine searches by its limits (a program behind UCI is told the
-    /// clock by its adapter).
-    fn next_move(&mut self, pos: &Position, _clock: Option<Clock>) -> Option<Move> {
+    /// game so far is not used: `pos` carries its history. The clock is not used either: the
+    /// engine searches by its limits (a program behind UCI is told the clock by its adapter).
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        _start: &Position,
+        _moves: &[Move],
+        _clock: Option<Clock>,
+    ) -> Option<Move> {
         let answer = self.engine.get_moves(pos, 1, Some(self.limits));
         answer.first().copied()
     }
@@ -193,11 +213,18 @@ pub enum GameError {
     OpeningEndsGame(usize),
     /// The finished game could not be saved.
     Store(StoreError),
+    /// A player was not ready for the new game, so the game was not played and nothing is saved.
+    NotReady {
+        /// The name of the player that was not ready.
+        player: String,
+        /// What went wrong, in the player's words.
+        problem: String,
+    },
 }
 
 impl fmt::Display for GameError {
-    /// Writes the error as `opening 12: the game is already over after its moves`, or as the
-    /// store's own text.
+    /// Writes the error as `opening 12: the game is already over after its moves`, as the
+    /// store's own text, or as `NAME is not ready: PROBLEM`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GameError::OpeningEndsGame(place) => {
@@ -207,6 +234,9 @@ impl fmt::Display for GameError {
                 )
             }
             GameError::Store(error) => write!(f, "{error}"),
+            GameError::NotReady { player, problem } => {
+                write!(f, "{player} is not ready: {problem}")
+            }
         }
     }
 }
@@ -215,8 +245,10 @@ impl fmt::Display for GameError {
 /// record: the players' names, the opening, the moves the players played with the time each
 /// took, the result and the reason.
 ///
-/// Both players are told a new game starts, then the side to move is asked for its move, in a
-/// position that carries the game's history, and the loop waits for the answer. An answer that
+/// Both players are told a new game starts; when one of them is not ready for it, no game is
+/// played and nothing is saved. Then the side to move is asked for its move, in a
+/// position that carries the game's history and with the game so far (the opening's start
+/// position and every move since), and the loop waits for the answer. An answer that
 /// is not a legal move, or no answer, loses the game.
 ///
 /// With a `time_control` the loop is also the arbiter of the clocks: the time a player takes
@@ -234,8 +266,8 @@ pub fn play_game(
     if ending(&mut pos).is_some() {
         return Err(GameError::OpeningEndsGame(1));
     }
-    white.new_game();
-    black.new_game();
+    ready_for_new_game(white)?;
+    ready_for_new_game(black)?;
 
     // what both sides have left, kept up to date move by move; `None` in a game without clocks
     let mut clock = time_control.map(|control| Clock {
@@ -247,6 +279,8 @@ pub fn play_game(
     let margin = time_control.map_or(Duration::ZERO, |control| control.margin);
 
     let mut moves = Vec::new();
+    // the game so far, as the players are told it: the opening's moves, then every move played
+    let mut so_far = opening.moves().to_vec();
     let (result, reason) = loop {
         if let Some(end) = ending(&mut pos) {
             break end;
@@ -254,8 +288,8 @@ pub fn play_game(
         let mover = pos.side_to_move();
         let asked = Instant::now();
         let answer = match mover {
-            Color::White => white.next_move(&pos, clock),
-            Color::Black => black.next_move(&pos, clock),
+            Color::White => white.next_move(&pos, opening.start(), &so_far, clock),
+            Color::Black => black.next_move(&pos, opening.start(), &so_far, clock),
         };
         let used = asked.elapsed();
         // the clock comes first: a late answer loses whatever it is
@@ -272,6 +306,7 @@ pub fn play_game(
             break (win_for(other(mover)), Reason::IllegalMove);
         }
         pos.make_move(mv);
+        so_far.push(mv);
         let left = clock.map(|clock| match mover {
             Color::White => clock.white_left,
             Color::Black => clock.black_left,
@@ -290,6 +325,14 @@ pub fn play_game(
     );
     store.save_game(&record).map_err(GameError::Store)?;
     Ok(record)
+}
+
+/// Tells `player` a new game starts. The error names the player when it is not ready.
+fn ready_for_new_game(player: &mut dyn Player) -> Result<(), GameError> {
+    player.new_game().map_err(|problem| GameError::NotReady {
+        player: player.name().to_string(),
+        problem,
+    })
 }
 
 /// Checks `openings` before any game is played from them: the first one after whose moves the

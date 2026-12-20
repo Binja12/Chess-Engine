@@ -18,6 +18,9 @@ training/runs/
 openings/*.pgn
 openings/*.zip
 
+# Downloaded Stockfish (README says where it comes from)
+/engines/stockfish/
+
 # Editors and OS
 .vscode/*
 !.vscode/settings.json

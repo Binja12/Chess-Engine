@@ -229,12 +229,19 @@ impl Player for Scripted {
     }
 
     /// Counts the call.
-    fn new_game(&mut self) {
+    fn new_game(&mut self) -> Result<(), String> {
         self.new_games += 1;
+        Ok(())
     }
 
     /// Keeps the clock it was told, waits as the next step says and gives its answer.
-    fn next_move(&mut self, pos: &Position, clock: Option<Clock>) -> Option<Move> {
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        _start: &Position,
+        _moves: &[Move],
+        clock: Option<Clock>,
+    ) -> Option<Move> {
         self.asks.push(clock);
         let step = self.script.pop_front()?;
         sleep(step.wait);

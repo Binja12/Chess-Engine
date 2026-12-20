@@ -659,10 +659,18 @@ impl Player for Scripted {
     }
 
     /// Nothing to do: a script does not care which game it is in.
-    fn new_game(&mut self) {}
+    fn new_game(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 
     /// The next move of the script, or no move when the script has run out.
-    fn next_move(&mut self, pos: &Position, _clock: Option<Clock>) -> Option<Move> {
+    fn next_move(
+        &mut self,
+        pos: &Position,
+        _start: &Position,
+        _moves: &[Move],
+        _clock: Option<Clock>,
+    ) -> Option<Move> {
         let text = self.script.pop_front()?;
         Some(legal(pos, text))
     }
