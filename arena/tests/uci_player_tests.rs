@@ -48,7 +48,7 @@ use arena::config::OptionSetting;
 use arena::engines::RegistryError;
 use arena::game::{Clock, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameResult, Reason};
 use arena::uci_player::UciPlayer;
 use board::movegen::legal_moves;
 use board::moves::{
@@ -636,25 +636,6 @@ fn clock_ms(white: u64, black: u64, white_inc: u64, black_inc: u64) -> Clock {
         Duration::from_millis(white_inc),
         Duration::from_millis(black_inc),
     )
-}
-
-// ---------- the store, for the game through the game loop ----------
-
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
 }
 
 // ---------- the test positions ----------
@@ -1632,15 +1613,8 @@ fn two_programs_play_a_game_through_the_game_loop() {
         SideTime::new(Duration::from_secs(30), Duration::from_secs(2)),
         Duration::ZERO,
     );
-    let mut store = MemoryStore::default();
-    let record = play_game(
-        &mut white,
-        &mut black,
-        &opening,
-        Some(time_control),
-        &mut store,
-    )
-    .expect("the game must end with a record");
+    let record = play_game(&mut white, &mut black, &opening, Some(time_control))
+        .expect("the game must end with a record");
 
     assert_eq!(record.white(), "ivory");
     assert_eq!(record.black(), "ebony");
@@ -1648,7 +1622,6 @@ fn two_programs_play_a_game_through_the_game_loop() {
     assert_eq!(record.reason(), Reason::Checkmate);
     let played: Vec<Move> = record.moves().iter().map(|played| played.mv()).collect();
     assert_eq!(texts(&played), ["g2g4", "d8h4"]);
-    assert_eq!(store.saved.len(), 1);
 
     // White is asked first, with both clocks still full
     assert_eq!(

@@ -14,7 +14,7 @@
 //!   both processes have ended after the players are dropped;
 //! - a program whose process ends when it gets `go`: no move, the player is gone, and through
 //!   `play_game` against our own `uci ab` it loses by `Reason::NoMove` and gives no second game
-//!   (`GameError::NotReady` with its name, not saved).
+//!   (`GameError::NotReady` with its name).
 //!
 //! **The programs that do not behave.** They are this test program itself, started again with
 //! arguments that make it run `stand_in_program` and nothing else: that function is listed as an
@@ -44,7 +44,7 @@ use arena::config::ArenaConfig;
 use arena::engines::RegistryError;
 use arena::game::{Clock, GameError, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameResult, Reason};
 use arena::uci_player::UciPlayer;
 use board::movegen::legal_moves;
 use board::moves::Move;
@@ -468,23 +468,6 @@ fn from_start() -> Opening {
     Opening::new(position(START_FEN), Vec::new())
 }
 
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
-
 /// Checks that `player` is gone: asked again with a lot of time on the clock it gives no move at
 /// once, and it is not ready for a new game.
 fn assert_gone(player: &mut UciPlayer) {
@@ -585,8 +568,8 @@ fn a_program_that_did_not_answer_in_time_is_ended_when_its_player_is_dropped() {
 }
 
 // 5. Through the game loop with clocks, against our own `uci ab`: Engine A plays its move, the
-//    program that does not answer loses by `Timeout` when its clock has run out, the game is
-//    saved, and both processes have ended after the players are dropped.
+//    program that does not answer loses by `Timeout` when its clock has run out, and
+//    both processes have ended after the players are dropped.
 #[test]
 fn a_program_that_does_not_answer_loses_on_time_against_engine_a() {
     uci_binary();
@@ -601,15 +584,8 @@ fn a_program_that_does_not_answer_loses_on_time_against_engine_a() {
             SideTime::new(ms(400), Duration::ZERO),
             Duration::ZERO,
         );
-        let mut store = MemoryStore::default();
-        let record = play_game(
-            &mut white,
-            &mut black,
-            &from_start(),
-            Some(time_control),
-            &mut store,
-        )
-        .unwrap_or_else(|error| panic!("the game must be played, but: {error}"));
+        let record = play_game(&mut white, &mut black, &from_start(), Some(time_control))
+            .unwrap_or_else(|error| panic!("the game must be played, but: {error}"));
 
         assert_eq!(record.white(), "ab");
         assert_eq!(record.black(), "stubborn");
@@ -623,8 +599,6 @@ fn a_program_that_does_not_answer_loses_on_time_against_engine_a() {
                 .contains(&first),
             "{first} is not a legal first move"
         );
-        assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
-        assert_eq!(store.saved[0].reason(), Reason::Timeout);
 
         assert_dropping_ends(black, black_process);
         assert_dropping_ends(white, white_process);
@@ -651,8 +625,8 @@ fn a_program_that_dies_while_thinking_is_no_move() {
 }
 
 // 7. Through the game loop against our own `uci ab`, without clocks: the program that dies while
-//    it thinks loses by `NoMove` and the game is saved. A second game with the same players is
-//    not played: the error is `NotReady` with the dead program's name, and nothing more is saved.
+//    it thinks loses by `NoMove`. A second game with the same players is not played: the error is
+//    `NotReady` with the dead program's name.
 #[test]
 fn a_program_that_dies_loses_by_no_move_and_gives_no_second_game() {
     uci_binary();
@@ -661,18 +635,16 @@ fn a_program_that_dies_loses_by_no_move_and_gives_no_second_game() {
         let mut black = engine_a_player("ab");
         let white_process = running_process_of(&white);
         let black_process = running_process_of(&black);
-        let mut store = MemoryStore::default();
 
-        let first = play_game(&mut white, &mut black, &from_start(), None, &mut store)
+        let first = play_game(&mut white, &mut black, &from_start(), None)
             .unwrap_or_else(|error| panic!("the first game must be played, but: {error}"));
         assert_eq!(first.white(), "fragile");
         assert_eq!(first.black(), "ab");
         assert_eq!(first.result(), GameResult::BlackWins);
         assert_eq!(first.reason(), Reason::NoMove);
         assert!(first.moves().is_empty());
-        assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
 
-        match play_game(&mut white, &mut black, &from_start(), None, &mut store) {
+        match play_game(&mut white, &mut black, &from_start(), None) {
             Err(GameError::NotReady { player, problem }) => {
                 assert_eq!(player, "fragile");
                 assert!(!problem.is_empty(), "the error must say what went wrong");
@@ -684,7 +656,6 @@ fn a_program_that_dies_loses_by_no_move_and_gives_no_second_game() {
                 record.reason()
             ),
         }
-        assert_eq!(store.saved.len(), 1, "the second game must not be saved");
 
         assert_dropping_ends(white, white_process);
         assert_dropping_ends(black, black_process);

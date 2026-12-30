@@ -1,6 +1,6 @@
 //! # The arena keeps the clock (arena, Jira B1: time in the game loop)
 //!
-//! **What is tested.** `play_game(white, black, opening, time_control, store)` with a time control.
+//! **What is tested.** `play_game(white, black, opening, time_control)` with a time control.
 //! - a side that uses more than it has left (plus the margin) loses by `Reason::Timeout`: White,
 //!   Black, on the first move, on a later move, with no time at all;
 //! - the time is checked before the answer is looked at: a late mate, a late illegal move and a
@@ -13,15 +13,15 @@
 //! - the clock a player is told on every ask: what both sides have left and both increments;
 //! - the opening's moves cost no time and give no increment;
 //! - a game without a time control: no clock is told and nobody loses on time;
-//! - a time-out is a plain loss (also against a bare king), it is saved once like any game, and
+//! - a time-out is a plain loss (also against a bare king), its record is like any game's, and
 //!   nobody is asked after it.
 //!
 //! **How a game is checked.** The scripted players of this file wait a given time before each
 //! answer and keep the clock they were told on every ask. `play` runs a game with them and checks
-//! what holds for every game: the names and the opening in the record, saved once, `new_game`
-//! once per player, and one ask per move plus the one that lost the game. A player whose script
-//! ran out answers with no move, so a game that goes on too long ends by `Reason::NoMove` and
-//! the test's own check of the reason fails.
+//! what holds for every game: the names and the opening in the record, `new_game` once per
+//! player, and one ask per move plus the one that lost the game. A player whose script ran out
+//! answers with no move, so a game that goes on too long ends by `Reason::NoMove` and the test's
+//! own check of the reason fails.
 //!
 //! **Real time.** These tests sleep. "Late" is always far over the clock and "in time" far under,
 //! and the checks of what is left allow `SLACK` for a sleep that took longer than asked.
@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use arena::game::{Clock, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use board::movegen::legal_moves;
 use board::moves::{Move, QUIET};
 use board::position::{Position, START_FEN};
@@ -253,38 +253,10 @@ impl Player for Scripted {
     }
 }
 
-// ---------- the store, and playing a game ----------
-
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
-
-/// Checks that two records are the same game: `GameRecord` has no `==` of its own.
-fn assert_same_record(one: &GameRecord, other: &GameRecord) {
-    assert_eq!(one.white(), other.white());
-    assert_eq!(one.black(), other.black());
-    assert_eq!(one.opening(), other.opening());
-    assert_eq!(one.moves(), other.moves());
-    assert_eq!(one.result(), other.result());
-    assert_eq!(one.reason(), other.reason());
-}
+// ---------- playing a game ----------
 
 /// Plays one game between two scripted players and checks what holds for every game:
 /// - the record has the players' names and the opening;
-/// - it was saved exactly once, and the saved record is the returned one;
 /// - `new_game` was called once on each player;
 /// - one ask per move of the record, plus the one that lost the game when it ended by a time-out,
 ///   an illegal move or no move, and none after the end.
@@ -294,14 +266,11 @@ fn play(
     opening: &Opening,
     time_control: Option<TimeControl>,
 ) -> GameRecord {
-    let mut store = MemoryStore::default();
-    let record = play_game(white, black, opening, time_control, &mut store)
-        .expect("the game must end with a record");
+    let record =
+        play_game(white, black, opening, time_control).expect("the game must end with a record");
     assert_eq!(record.white(), white.name);
     assert_eq!(record.black(), black.name);
     assert_eq!(record.opening(), opening);
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
-    assert_same_record(&store.saved[0], &record);
     assert_eq!(white.new_games, 1, "new_game once for White");
     assert_eq!(black.new_games, 1, "new_game once for Black");
 
@@ -794,32 +763,27 @@ fn an_untimed_game_tells_no_clock_and_nobody_loses_on_time() {
 
 // ---------- a time-out is a game like any other ----------
 
-// 22. A game lost on time is saved once, and the saved record is the returned one, with the
-//     moves played before the time-out.
+// 22. A game lost on time gives a record like any game: the names, the opening, the result and
+//     the reason, with the moves played before the time-out.
 #[test]
-fn a_game_lost_on_time_is_saved_once_and_is_the_returned_record() {
+fn a_game_lost_on_time_gives_a_record_with_the_moves_before_it() {
     let mut white = Scripted::plays(IVORY, &["e2e4", "g1f3"]);
     let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(LATE, "b8c6")]);
-    let mut store = MemoryStore::default();
     let opening = from_start();
     let record = play_game(
         &mut white,
         &mut black,
         &opening,
         Some(control(side(PLENTY), side(SHORT))),
-        &mut store,
     )
     .expect("a game lost on time ends with a record");
 
-    assert_eq!(store.saved.len(), 1);
-    let saved = &store.saved[0];
-    assert_eq!(saved.white(), IVORY);
-    assert_eq!(saved.black(), EBONY);
-    assert_eq!(saved.opening(), &opening);
-    assert_eq!(texts(&played(saved)), ["e2e4", "e7e5", "g1f3"]);
-    assert_eq!(saved.result(), GameResult::WhiteWins);
-    assert_eq!(saved.reason(), Reason::Timeout);
-    assert_same_record(saved, &record);
+    assert_eq!(record.white(), IVORY);
+    assert_eq!(record.black(), EBONY);
+    assert_eq!(record.opening(), &opening);
+    assert_eq!(texts(&played(&record)), ["e2e4", "e7e5", "g1f3"]);
+    assert_eq!(record.result(), GameResult::WhiteWins);
+    assert_eq!(record.reason(), Reason::Timeout);
 }
 
 // 23. A time-out is a plain loss, also when the other side has only its king and could never

@@ -1,8 +1,8 @@
-//! The contract for getting an engine by its name.
+//! The contract for getting a player by its engine's name.
 
 use std::fmt;
 
-use engine_api::Engine;
+use crate::game::Player;
 
 /// Knows the engines that can play, each under a name (`ab`, `random`, `stockfish1320`), and
 /// makes them. Whoever asks does not know whether the engine is Rust code in this program or
@@ -11,9 +11,9 @@ pub trait EngineRegistry {
     /// The names of all engines this registry can make.
     fn names(&self) -> Vec<String>;
 
-    /// A new engine of the kind called `name`, ready to play. Every call makes a new one, so two
-    /// games never share an engine.
-    fn make(&self, name: &str) -> Result<Box<dyn Engine>, RegistryError>;
+    /// A new player with the engine called `name`. Every call makes a new one, so two games
+    /// never share an engine. It can be moved to the thread its game runs on (`Send`).
+    fn make(&self, name: &str) -> Result<Box<dyn Player + Send>, RegistryError>;
 }
 
 /// Why an engine could not be made.

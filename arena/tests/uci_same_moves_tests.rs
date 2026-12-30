@@ -39,7 +39,7 @@ use std::time::Duration;
 use arena::config::ArenaConfig;
 use arena::game::{EnginePlayer, Player, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use arena::uci_player::UciPlayer;
 use board::movegen::legal_moves;
 use board::moves::Move;
@@ -340,33 +340,14 @@ fn assert_same_answers(depth: u32, questions: &[Question]) {
 
 // ---------- a whole game, played both ways ----------
 
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
-
 /// How a game went: its moves as UCI text, in order, its result and its reason.
 type Game = (Vec<String>, GameResult, Reason);
 
 /// Plays one game between `white` and `black` from `opening` without clocks, and gives how it
 /// went.
 fn game_between(white: &mut dyn Player, black: &mut dyn Player, opening: &Opening) -> Game {
-    let mut store = MemoryStore::default();
-    let record = play_game(white, black, opening, None, &mut store)
+    let record = play_game(white, black, opening, None)
         .unwrap_or_else(|error| panic!("the game must end with a record, but: {error}"));
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
     (texts(&played(&record)), record.result(), record.reason())
 }
 

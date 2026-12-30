@@ -14,7 +14,7 @@ use board::position::Position;
 use engine_api::{Engine, SearchLimits};
 
 use crate::openings::Opening;
-use crate::store::{GameRecord, GameResult, PlayedMove, Reason, Store, StoreError};
+use crate::store::{GameRecord, GameResult, PlayedMove, Reason};
 
 /// The clock of one side when the game starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,9 +211,7 @@ pub enum GameError {
     /// The game is already over after the opening's moves. Holds the opening's place in the
     /// list, counted from 1 (`play_game` has one opening, so it says 1).
     OpeningEndsGame(usize),
-    /// The finished game could not be saved.
-    Store(StoreError),
-    /// A player was not ready for the new game, so the game was not played and nothing is saved.
+    /// A player was not ready for the new game, so the game was not played.
     NotReady {
         /// The name of the player that was not ready.
         player: String,
@@ -223,8 +221,8 @@ pub enum GameError {
 }
 
 impl fmt::Display for GameError {
-    /// Writes the error as `opening 12: the game is already over after its moves`, as the
-    /// store's own text, or as `NAME is not ready: PROBLEM`.
+    /// Writes the error as `opening 12: the game is already over after its moves`, or as
+    /// `NAME is not ready: PROBLEM`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GameError::OpeningEndsGame(place) => {
@@ -233,7 +231,6 @@ impl fmt::Display for GameError {
                     "opening {place}: the game is already over after its moves"
                 )
             }
-            GameError::Store(error) => write!(f, "{error}"),
             GameError::NotReady { player, problem } => {
                 write!(f, "{player} is not ready: {problem}")
             }
@@ -241,12 +238,12 @@ impl fmt::Display for GameError {
     }
 }
 
-/// Plays one game between `white` and `black` from `opening`, saves it in `store` and gives its
+/// Plays one game between `white` and `black` from `opening` and gives its
 /// record: the players' names, the opening, the moves the players played with the time each
 /// took, the result and the reason.
 ///
 /// Both players are told a new game starts; when one of them is not ready for it, no game is
-/// played and nothing is saved. Then the side to move is asked for its move, in a
+/// played. Then the side to move is asked for its move, in a
 /// position that carries the game's history and with the game so far (the opening's start
 /// position and every move since), and the loop waits for the answer. An answer that
 /// is not a legal move, or no answer, loses the game.
@@ -260,15 +257,30 @@ pub fn play_game(
     black: &mut dyn Player,
     opening: &Opening,
     time_control: Option<TimeControl>,
-    store: &mut dyn Store,
 ) -> Result<GameRecord, GameError> {
     let mut pos = after_opening(opening);
     if ending(&mut pos).is_some() {
         return Err(GameError::OpeningEndsGame(1));
     }
-    ready_for_new_game(white)?;
-    ready_for_new_game(black)?;
+    get_ready(white, black)?;
+    Ok(play_ready_game(white, black, opening, time_control))
+}
 
+/// Tells both players a new game starts. The error names the first one that is not ready.
+pub(crate) fn get_ready(white: &mut dyn Player, black: &mut dyn Player) -> Result<(), GameError> {
+    ready_for_new_game(white)?;
+    ready_for_new_game(black)
+}
+
+/// The game loop of [`play_game`]: plays the game between two players that are ready for it,
+/// from an opening that does not end the game.
+pub(crate) fn play_ready_game(
+    white: &mut dyn Player,
+    black: &mut dyn Player,
+    opening: &Opening,
+    time_control: Option<TimeControl>,
+) -> GameRecord {
+    let mut pos = after_opening(opening);
     // what both sides have left, kept up to date move by move; `None` in a game without clocks
     let mut clock = time_control.map(|control| Clock {
         white_left: control.white.time,
@@ -314,7 +326,7 @@ pub fn play_game(
         moves.push(PlayedMove::new(mv, used, left));
     };
 
-    let record = GameRecord::new(
+    GameRecord::new(
         white.name(),
         black.name(),
         opening.clone(),
@@ -322,9 +334,7 @@ pub fn play_game(
         moves,
         result,
         reason,
-    );
-    store.save_game(&record).map_err(GameError::Store)?;
-    Ok(record)
+    )
 }
 
 /// Tells `player` a new game starts. The error names the player when it is not ready.

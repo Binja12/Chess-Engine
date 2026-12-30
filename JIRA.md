@@ -219,8 +219,17 @@ Done when: one command plays a match of N games between two engines from paramet
   - *decided 2026-12-20:* the limits per move: a match type gives the default, and an engine's own setting in `[engines.NAME]` wins for that engine.
   - *decided 2026-12-20:* a book match type without a seed takes a new seed when the match starts, and the seed is saved with the match.
   - *decided 2026-12-20:* B3 (the UCI adapter) is done before B10, so that B10 ends with a command that plays a match.
+  - *decided 2026-12-30:* the database of B2 gets a second table, `matches`, with one row per match, for the facts that are the same for all its games: the match type, the two engines, the planned number of games and the seed. Every row of `games` gets a `match_id` that points to its match, so all games of a match can be read together and each game by its own `id`. The format number goes from 1 to 2.
+  - *decided 2026-12-30:* an engine can play a match against itself (self-play for training will).
+  - *decided 2026-12-30:* a match runs as many games at the same time as `parallel_games` in the config says. Each running game has its own two engines; games are saved in the order they finish.
+  - *decided 2026-12-30:* `EngineRegistry::make` gives a `Player`, not an `Engine`: every engine of the config is a UCI program, and its adapter is a `Player`. The `Engine` trait stays as it is.
+  - *decided 2026-12-30:* a game whose engine is not ready (`GameError::NotReady`, or it does not start) is tried once more with newly started engines; when that fails too, the game is left out and the match goes on. Every try counts as a launch. Three failed launches in a row stop the match, and so do failed launches that are 10% or more of all launches, counted from the 30th launch on. A stopped match keeps its finished games, and the command reports the error and exits with a failure code.
+  - *added 2026-12-30:* the command is `arena [--config FILE] MATCH_TYPE ENGINE_A ENGINE_B`. The limits per move are the optional settings `depth`, `nodes` and `move_seconds` of a match type or an engine. The database is `games.db` in the config's `storage` folder. A match in which no game could start exits with a failure code too.
+  - *added 2026-12-30:* `play_game` only gives the record of its game; `play_match` saves it, so that all saving of a match is in one place.
 - Match totals
+  - *decided 2026-12-30:* the totals (wins, draws, losses, score) are counted from the match's games and not stored. A game's result is always by color (`1-0`, `0-1`, `1/2-1/2`); which engine won is looked up from the names of the game. In a match of an engine against itself the totals are by color.
 - Read-back test
+- *played 2026-12-30:* `heu ab stockfish` (Stockfish 19 at full strength, 2+1, 6 games from the book): +0 =0 -6 for `ab`, all by checkmate
 
 **B3 External UCI engines as players** (3)
 Done when: any UCI program plays as a `Player` through an adapter; our own `uci` binary driven through the adapter plays the same moves as the same engine called directly. (*moved 2026-12-20:* "the Stockfish exe plays a full match against Engine A" is in B10, where matches are.)

@@ -3,7 +3,7 @@
 [arena]
 # How many games are played at the same time: at most the logical processors of the machine.
 parallel_games = 6
-# Where played games are kept: a folder now, a database address later.
+# The folder of the database file with all matches and games (`games.db`).
 storage = "results"
 # The rating function to use.
 rating = "elo"
@@ -16,6 +16,8 @@ file = "openings/8moves_v3.pgn"
 # the file to start, `args` what it is started with, and `options` the UCI options it is given
 # after it starts. Our own engines are the `uci` binary (build it with
 # `cargo build --release -p uci`), named by its argument.
+# An engine can have limits for each of its moves, next to the clock: `depth`, `nodes` and
+# `move_seconds`. A match type can have them too; the engine's own limit wins.
 [engines.ab]
 program = "target/release/uci.exe"
 args = ["ab"]
@@ -23,6 +25,10 @@ args = ["ab"]
 [engines.random]
 program = "target/release/uci.exe"
 args = ["random"]
+
+# Stockfish at full strength (the README says where to download it).
+[engines.stockfish]
+program = "engines/stockfish/stockfish-windows-x86-64-universal.exe"
 
 # The match types. `openings = "book"` draws games / 2 openings at random from the book and plays
 # each with both colors; `"start"` plays every game from the start position. A `seed` draws the

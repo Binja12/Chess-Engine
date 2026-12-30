@@ -1,9 +1,10 @@
 //! # Games kept in a SQLite database (arena, Jira B2: the SQLite store)
 //!
-//! **What is tested.** `SqliteStore::open(path)` and its `Store` contract: `save_game(game)` adds
-//! a game to the database file, `games()` gives all kept games in the order they were saved.
+//! **What is tested.** `SqliteStore::open(path)` and its `Store` contract for games:
+//! `save_game(match_id, game)` adds a game of a match to the database file, `games()` gives all
+//! kept games in the order they were saved. The games of a file here are all of match 1.
 //! - a new database: the file and its `games` table are made, there are no games, and the format
-//!   number (`PRAGMA user_version`) is 1;
+//!   number (`PRAGMA user_version`) is 2;
 //! - a game reads back equal to what was saved: the names, the opening (start position and
 //!   moves), the time control, every played move with its `used` and `left`, the result and the
 //!   reason; with clocks and without, with played moves and without;
@@ -36,7 +37,9 @@ use std::time::Duration;
 use arena::game::{Clock, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
 use arena::sqlite_store::SqliteStore;
-use arena::store::{GameRecord, GameResult, PlayedMove, Reason, Store, StoreError};
+use arena::store::{
+    GameRecord, GameResult, MatchId, MatchInfo, PlayedMove, Reason, Store, StoreError,
+};
 use board::movegen::legal_moves;
 use board::moves::Move;
 use board::position::{Position, START_FEN};
@@ -105,9 +108,10 @@ const REASON_TEXTS: [(Reason, &str); 8] = [
 ];
 
 /// The names of the columns of the `games` table, sorted by name.
-const COLUMNS_SORTED: [&str; 9] = [
+const COLUMNS_SORTED: [&str; 10] = [
     "black",
     "id",
+    "match_id",
     "moves",
     "opening",
     "reason",
@@ -438,11 +442,25 @@ fn open_error(file: &Path) -> StoreError {
     }
 }
 
-/// Saves `games` in `store`, in order. Panics when one cannot be saved.
+/// The one match of the file, match 1, that all games of these tests belong to. It is made when
+/// the file does not have it yet.
+fn the_match(store: &mut SqliteStore) -> MatchId {
+    let first = MatchId::new(1);
+    if store.match_info(first).is_err() {
+        let made = store
+            .new_match(&MatchInfo::new("test", IVORY, EBONY, 10, None))
+            .unwrap_or_else(|error| panic!("the match must be made: {error}"));
+        assert_eq!(made, first, "the first match of a file is match 1");
+    }
+    first
+}
+
+/// Saves `games` in `store`, in order, as games of `the_match`. Panics when one cannot be saved.
 fn save_all(store: &mut SqliteStore, games: &[GameRecord]) {
+    let match_id = the_match(store);
     for (place, game) in games.iter().enumerate() {
         store
-            .save_game(game)
+            .save_game(match_id, game)
             .unwrap_or_else(|error| panic!("game {} must be saved: {error}", place + 1));
     }
 }
@@ -489,6 +507,7 @@ fn assert_storage_error_text(error: &StoreError) {
 #[derive(Clone, Debug, PartialEq)]
 struct SavedRow {
     id: i64,
+    match_id: i64,
     white: String,
     black: String,
     time_control: Option<String>,
@@ -510,22 +529,23 @@ fn saved_rows(file: &Path) -> Vec<SavedRow> {
     let db = connect(file);
     let mut statement = db
         .prepare(
-            "SELECT id, white, black, time_control, start, opening, moves, result, reason \
-             FROM games ORDER BY id",
+            "SELECT id, match_id, white, black, time_control, start, opening, moves, result, \
+             reason FROM games ORDER BY id",
         )
         .expect("the games table must have the written-down columns");
     let rows = statement
         .query_map([], |row| {
             Ok(SavedRow {
                 id: row.get(0)?,
-                white: row.get(1)?,
-                black: row.get(2)?,
-                time_control: row.get(3)?,
-                start: row.get(4)?,
-                opening: row.get(5)?,
-                moves: row.get(6)?,
-                result: row.get(7)?,
-                reason: row.get(8)?,
+                match_id: row.get(1)?,
+                white: row.get(2)?,
+                black: row.get(3)?,
+                time_control: row.get(4)?,
+                start: row.get(5)?,
+                opening: row.get(6)?,
+                moves: row.get(7)?,
+                result: row.get(8)?,
+                reason: row.get(9)?,
             })
         })
         .expect("the rows must be readable");
@@ -731,21 +751,21 @@ fn a_new_database_has_the_games_table_with_its_columns() {
     assert_eq!(keys, ["id"], "the key of the table is the id");
 }
 
-// 4. The format number of a new database is 1, and it stays 1 when games are saved and when the
+// 4. The format number of a new database is 2, and it stays 2 when games are saved and when the
 //    file is opened again.
 #[test]
-fn the_format_number_of_a_database_is_1() {
+fn the_format_number_of_a_database_is_2() {
     let folder = TestFolder::new("format_number");
     let file = folder.db();
 
     drop(open(&file));
-    assert_eq!(format_number(&file), 1, "a new database");
+    assert_eq!(format_number(&file), 2, "a new database");
 
     save_into(&file, &[small_timed_game()]);
-    assert_eq!(format_number(&file), 1, "after a game was saved");
+    assert_eq!(format_number(&file), 2, "after a game was saved");
 
     drop(open(&file));
-    assert_eq!(format_number(&file), 1, "after the file was opened again");
+    assert_eq!(format_number(&file), 2, "after the file was opened again");
 }
 
 // ---------- one game reads back ----------
@@ -757,7 +777,10 @@ fn a_timed_game_reads_back_as_it_was_saved() {
     let folder = TestFolder::new("timed_game");
     let game = small_timed_game();
     let mut store = open(&folder.db());
-    store.save_game(&game).expect("the game must be saved");
+    let match_id = the_match(&mut store);
+    store
+        .save_game(match_id, &game)
+        .expect("the game must be saved");
 
     let kept = kept_in(&store);
 
@@ -922,10 +945,11 @@ fn after_every_save_the_store_gives_all_games_so_far() {
     let folder = TestFolder::new("growing");
     let games = [numbered(3), numbered(1), numbered(2), numbered(4)];
     let mut store = open(&folder.db());
+    let match_id = the_match(&mut store);
 
     for count in 1..=games.len() {
         store
-            .save_game(&games[count - 1])
+            .save_game(match_id, &games[count - 1])
             .expect("the game must be saved");
         assert_same_games(&kept_in(&store), &games[..count]);
     }
@@ -1005,8 +1029,13 @@ fn the_same_game_saved_twice_is_kept_twice() {
     let game = small_timed_game();
     {
         let mut store = open(&file);
-        store.save_game(&game).expect("the first save must work");
-        store.save_game(&game).expect("the second save must work");
+        let match_id = the_match(&mut store);
+        store
+            .save_game(match_id, &game)
+            .expect("the first save must work");
+        store
+            .save_game(match_id, &game)
+            .expect("the second save must work");
         let kept = kept_in(&store);
         assert_eq!(kept.len(), 2, "both saves are kept");
         assert_same_game(&kept[0], &game, "the first save");
@@ -1041,7 +1070,7 @@ fn saving_a_game_does_not_change_the_games_saved_before_it() {
     assert_same_games(&kept[..3], &earlier);
 }
 
-// 18. A game that the arena played is in the database as `play_game` returned it, with the times
+// 18. A game that the arena played reads back as `play_game` returned it, with the times
 //     that were really measured: with clocks and without.
 #[test]
 fn a_game_played_by_the_arena_is_kept_as_it_was_returned() {
@@ -1061,18 +1090,13 @@ fn a_game_played_by_the_arena_is_kept_as_it_was_returned() {
         for time_control in time_controls {
             let mut white = Scripted::plays(IVORY, &["f2f3", "g2g4"]);
             let mut black = Scripted::plays(EBONY, &["e7e5", "d8h4"]);
-            let record = play_game(
-                &mut white,
-                &mut black,
-                &from_start(),
-                time_control,
-                &mut store,
-            )
-            .expect("the game must end with a record");
+            let record = play_game(&mut white, &mut black, &from_start(), time_control)
+                .expect("the game must end with a record");
             assert_eq!(record.reason(), Reason::Checkmate);
             assert_eq!(record.moves().len(), 4);
             returned.push(record);
         }
+        save_all(&mut store, &returned);
         assert_same_games(&kept_in(&store), &returned);
     }
 
@@ -1663,6 +1687,7 @@ fn a_timed_game_is_saved_as_the_written_down_text() {
         row,
         SavedRow {
             id: 1,
+            match_id: 1,
             white: IVORY.to_string(),
             black: EBONY.to_string(),
             time_control: Some("120+1 60+0.5 0.05".to_string()),
@@ -1690,6 +1715,7 @@ fn a_game_without_clocks_is_saved_with_no_time_control_and_two_part_entries() {
         rows[1],
         SavedRow {
             id: 2,
+            match_id: 1,
             white: "Random".to_string(),
             black: "Engine A".to_string(),
             time_control: None,
@@ -1859,7 +1885,7 @@ fn a_folder_that_cannot_be_created_is_an_error() {
 }
 
 // 46. A database file that has no `games` table yet (format number 0) gets one: it opens with no
-//     games, keeps the games saved in it, and has format number 1 afterwards.
+//     games, keeps the games saved in it, and has format number 2 afterwards.
 #[test]
 fn a_database_file_without_the_table_gets_it() {
     let folder = TestFolder::new("no_table");
@@ -1873,11 +1899,11 @@ fn a_database_file_without_the_table_gets_it() {
     {
         let mut store = open(&file);
         assert!(kept_in(&store).is_empty());
-        store.save_game(&game).expect("the game must be saved");
+        save_all(&mut store, std::slice::from_ref(&game));
     }
 
     assert_same_games(&read_from(&file), std::slice::from_ref(&game));
-    assert_eq!(format_number(&file), 1);
+    assert_eq!(format_number(&file), 2);
 }
 
 // 47. After an error on one path, a store on a good path works.
@@ -1897,11 +1923,12 @@ fn a_store_opens_after_an_error_on_another_path() {
 // ---------- the format number ----------
 
 // 48. A database with another format number is refused when it is opened, with an error that
-//     starts with `storage: `: a higher number, a much higher one and a negative one.
+//     starts with `storage: `: the older number 1, a higher number, a much higher one and a
+//     negative one.
 #[test]
 fn a_database_with_another_format_number_is_refused() {
     let folder = TestFolder::new("other_format");
-    for number in [2, 3, 99, 1_000_000, -1] {
+    for number in [1, 3, 99, 1_000_000, -1] {
         let file = folder.join(&format!("format_{number}.db"));
         save_into(&file, &[small_timed_game()]);
         set_format_number(&file, number);
@@ -1919,26 +1946,26 @@ fn a_refused_database_is_left_as_it_was() {
     let folder = TestFolder::new("refused_unchanged");
     let file = folder.db();
     save_into(&file, &[small_timed_game(), small_game_without_clocks()]);
-    set_format_number(&file, 2);
+    set_format_number(&file, 3);
     let before = saved_rows(&file);
 
     assert_storage_error_text(&open_error(&file));
 
-    assert_eq!(format_number(&file), 2);
+    assert_eq!(format_number(&file), 3);
     assert_eq!(saved_rows(&file), before);
 }
 
-// 50. A refused database opens again once its format number is 1 again, with all its games.
+// 50. A refused database opens again once its format number is 2 again, with all its games.
 #[test]
-fn a_database_opens_again_when_its_format_number_is_1_again() {
+fn a_database_opens_again_when_its_format_number_is_2_again() {
     let folder = TestFolder::new("format_back");
     let file = folder.db();
     let games = [small_timed_game(), small_game_without_clocks()];
     save_into(&file, &games);
-    set_format_number(&file, 2);
+    set_format_number(&file, 3);
     assert_storage_error_text(&open_error(&file));
 
-    set_format_number(&file, 1);
+    set_format_number(&file, 2);
 
     assert_same_games(&read_from(&file), &games);
 }
@@ -2190,8 +2217,9 @@ fn a_database_with_a_damaged_row_still_opens_and_still_takes_games() {
 
     let mut store = open(&file);
     assert_names_game(store.games(), 2, "reason = `resignation`");
+    let match_id = the_match(&mut store);
     store
-        .save_game(&small_timed_game())
+        .save_game(match_id, &small_timed_game())
         .expect("a game must still be saved");
     assert_names_game(store.games(), 2, "reason = `resignation`");
     drop(store);
