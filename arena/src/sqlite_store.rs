@@ -4,6 +4,7 @@
 //! how a game is written in them). SQLite is built into the program (crate `rusqlite`), so the
 //! database is just a file: nothing to install and nothing to start.
 
+mod match_row;
 mod row;
 
 use std::fs;
@@ -11,21 +12,21 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::store::{GameRecord, Store, StoreError};
-use row::GameRow;
+use crate::store::{GameId, GameRecord, MatchId, MatchInfo, Store, StoreError};
+use row::{GameRow, Which};
 
 /// The number of the saved format, kept in the database itself (SQLite's `user_version`). It
-/// goes up when the table changes, so a file in another format is refused instead of misread.
-const FORMAT: i64 = 1;
+/// goes up when a table changes, so a file in another format is refused instead of misread.
+const FORMAT: i64 = 2;
 
-/// Keeps games in a SQLite database file.
+/// Keeps matches and their games in a SQLite database file.
 pub struct SqliteStore {
     /// The open database.
     db: Connection,
 }
 
 impl SqliteStore {
-    /// Opens the database file at `path`. The file, its table and the folders of `path` are
+    /// Opens the database file at `path`. The file, its tables and the folders of `path` are
     /// created when they are missing. A file that is not a database, or a database in another
     /// format, is an error.
     pub fn open(path: &Path) -> Result<SqliteStore, StoreError> {
@@ -36,15 +37,19 @@ impl SqliteStore {
             })?;
         }
         let db = Connection::open(path).map_err(|error| failed(&at, &error))?;
-        // a new database has format 0: it gets the table and the format number
+        // a new database has format 0: it gets the tables and the format number,
+        // all or nothing
         let format: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|error| failed(&at, &error))?;
         match format {
             0 => {
-                GameRow::create_table(&db).map_err(|error| failed(&at, &error))?;
-                db.pragma_update(None, "user_version", FORMAT)
-                    .map_err(|error| failed(&at, &error))?;
+                db.execute_batch(&format!(
+                    "BEGIN; {} {} PRAGMA user_version = {FORMAT}; COMMIT;",
+                    match_row::CREATE_TABLE,
+                    row::CREATE_TABLE
+                ))
+                .map_err(|error| failed(&at, &error))?;
             }
             FORMAT => {}
             other => {
@@ -55,22 +60,12 @@ impl SqliteStore {
         }
         Ok(SqliteStore { db })
     }
-}
 
-impl Store for SqliteStore {
-    /// Adds `game` as one new row.
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        GameRow::of(game)
-            .insert(&self.db)
-            .map_err(|error| StoreError::new(&error.to_string()))
-    }
-
-    /// All kept games, in the order they were saved. A row that cannot be a game is an error
-    /// that names the row (`game 3: ...`).
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        let rows = GameRow::all(&self.db).map_err(|error| StoreError::new(&error.to_string()))?;
-        let mut games = Vec::with_capacity(rows.len());
-        for (id, row) in rows {
+    /// The games that `which` asks for, each with its id, in the order they were saved. A row
+    /// that cannot be a game is an error that names the row (`game 3: ...`).
+    fn read(&self, which: Which) -> Result<Vec<GameRecord>, StoreError> {
+        let mut games = Vec::new();
+        for (id, row) in GameRow::read(&self.db, which).map_err(in_database)? {
             let game = row
                 .record()
                 .map_err(|problem| StoreError::new(&format!("game {id}: {problem}")))?;
@@ -78,6 +73,55 @@ impl Store for SqliteStore {
         }
         Ok(games)
     }
+}
+
+impl Store for SqliteStore {
+    /// Adds the match as one new row of `matches`.
+    fn new_match(&mut self, info: &MatchInfo) -> Result<MatchId, StoreError> {
+        let id = match_row::insert(&self.db, info).map_err(in_database)?;
+        Ok(MatchId::new(id))
+    }
+
+    /// Adds `game` as one new row of `games`.
+    fn save_game(&mut self, id: MatchId, game: &GameRecord) -> Result<GameId, StoreError> {
+        self.match_info(id)?;
+        let game = GameRow::of(game)
+            .insert(&self.db, id.number())
+            .map_err(in_database)?;
+        Ok(GameId::new(game))
+    }
+
+    /// The match `id`. A row that cannot be a match is an error too (`match 3: ...`).
+    fn match_info(&self, id: MatchId) -> Result<MatchInfo, StoreError> {
+        match match_row::find(&self.db, id.number()).map_err(in_database)? {
+            Some(info) => {
+                info.map_err(|problem| StoreError::new(&format!("match {id}: {problem}")))
+            }
+            None => Err(StoreError::new(&format!("there is no match {id}"))),
+        }
+    }
+
+    /// The games of the match `id`, in the order they were saved.
+    fn match_games(&self, id: MatchId) -> Result<Vec<GameRecord>, StoreError> {
+        self.match_info(id)?;
+        self.read(Which::Match(id.number()))
+    }
+
+    /// The game `id`.
+    fn game(&self, id: GameId) -> Result<GameRecord, StoreError> {
+        let found = self.read(Which::Game(id.number()))?.pop();
+        found.ok_or_else(|| StoreError::new(&format!("there is no game {id}")))
+    }
+
+    /// All kept games, in the order they were saved.
+    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
+        self.read(Which::All)
+    }
+}
+
+/// The error for a query that SQLite could not run.
+fn in_database(error: rusqlite::Error) -> StoreError {
+    StoreError::new(&error.to_string())
 }
 
 /// The error for a database file at `at` that SQLite could not open or read.

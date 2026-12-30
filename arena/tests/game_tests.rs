@@ -1,6 +1,7 @@
 //! # One game between two engines (arena, Jira B1: the game loop on the Engine trait)
 //!
-//! **What is tested.** `play_game(white, black, opening, store)` and `check_openings(openings)`.
+//! **What is tested.** `play_game(white, black, opening, time_control)` and
+//! `check_openings(openings)`.
 //! - every ending: checkmate by White and by Black, stalemate, the 50-move rule, threefold
 //!   repetition, insufficient material, an answer that is not a legal move, and no answer while
 //!   there are legal moves (the last two as White and as Black);
@@ -12,19 +13,18 @@
 //!   asked per turn, each side with its own limits, a position that carries the game's history,
 //!   and nobody asked once the game is over;
 //! - the record: the engines' names (swapped when the colors are swapped), the opening, the
-//!   engines' moves, the result and the reason; it is saved exactly once, and a store that fails
-//!   is an error;
-//! - an opening that already ends the game is an error of `play_game` (nobody asked, nothing
-//!   saved) and of `check_openings`, which says its place in the list, counted from 1;
+//!   engines' moves, the result and the reason, also when a bad answer lost the game;
+//! - an opening that already ends the game is an error of `play_game` (nobody asked) and
+//!   of `check_openings`, which says its place in the list, counted from 1;
 //! - real engines: the random engine against itself over many games, and Engine A at depth 2
 //!   against the random engine with both colors.
 //!
 //! **How a game is checked.** The scripted engines of this file write every call they get to one
 //! shared log. `play` runs a game with them and checks what holds for every game: the record has
-//! the engines' names and the opening, it was saved once, `new_game` came first and once per
-//! engine, and the engines were asked in turn, each time in the position the game had reached.
-//! A scripted engine that is asked for more moves than its script has panics, so a game that
-//! goes on after its end fails the test.
+//! the engines' names and the opening, `new_game` came first and once per engine, and the
+//! engines were asked in turn, each time in the position the game had reached. A scripted engine
+//! that is asked for more moves than its script has panics, so a game that goes on after its end
+//! fails the test.
 //!
 //! Run only these tests with `cargo test -p arena --test game_tests`.
 
@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use arena::game::{EnginePlayer, GameError, check_openings, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use board::color::Color;
 use board::movegen::legal_moves;
 use board::moves::{DOUBLE_PAWN_PUSH, Move, QUIET};
@@ -330,74 +330,23 @@ fn engines_for(line: &[&'static str], first: Color, log: &Log) -> (Scripted, Scr
     )
 }
 
-// ---------- the stores ----------
-
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
-
-/// What the failing store says is wrong.
-const DISK_FULL: &str = "the disk is full";
-
-/// A store that never saves: every `save_game` is an error. It counts how often it was tried.
-#[derive(Default)]
-struct FailingStore {
-    tries: usize,
-}
-
-impl Store for FailingStore {
-    fn save_game(&mut self, _game: &GameRecord) -> Result<(), StoreError> {
-        self.tries += 1;
-        Err(StoreError::new(DISK_FULL))
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Err(StoreError::new(DISK_FULL))
-    }
-}
-
 // ---------- playing and checking a game ----------
 
-/// Checks that two records are the same game: `GameRecord` has no `==` of its own.
-fn assert_same_record(one: &GameRecord, other: &GameRecord) {
-    assert_eq!(one.white(), other.white());
-    assert_eq!(one.black(), other.black());
-    assert_eq!(one.opening(), other.opening());
-    assert_eq!(one.moves(), other.moves());
-    assert_eq!(one.result(), other.result());
-    assert_eq!(one.reason(), other.reason());
-}
-
-/// Plays one game with a store in memory and gives the answer of `play_game` and the store.
+/// Plays one game without clocks and gives the answer of `play_game`.
 fn try_play(
     white: &mut dyn Engine,
     white_limits: SearchLimits,
     black: &mut dyn Engine,
     black_limits: SearchLimits,
     opening: &Opening,
-) -> (Result<GameRecord, GameError>, MemoryStore) {
-    let mut store = MemoryStore::default();
+) -> Result<GameRecord, GameError> {
     let mut white = EnginePlayer::new(white, white_limits);
     let mut black = EnginePlayer::new(black, black_limits);
-    let result = play_game(&mut white, &mut black, opening, None, &mut store);
-    (result, store)
+    play_game(&mut white, &mut black, opening, None)
 }
 
 /// Plays one game that must end, between any two engines, and checks what holds for every game:
-/// the record has the engines' names and the opening, and it was saved exactly once.
+/// the record has the engines' names and the opening.
 fn play_any(
     white: &mut dyn Engine,
     white_limits: SearchLimits,
@@ -407,13 +356,11 @@ fn play_any(
 ) -> GameRecord {
     let white_name = white.name().to_string();
     let black_name = black.name().to_string();
-    let (result, store) = try_play(white, white_limits, black, black_limits, opening);
+    let result = try_play(white, white_limits, black, black_limits, opening);
     let record = result.expect("the game must end with a record");
     assert_eq!(record.white(), white_name);
     assert_eq!(record.black(), black_name);
     assert_eq!(record.opening(), opening);
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
-    assert_same_record(&store.saved[0], &record);
     record
 }
 
@@ -1026,31 +973,29 @@ fn swapped_colors_give_a_record_with_the_names_swapped() {
     assert_eq!(new_games, 4);
 }
 
-// ---------- saving ----------
+// ---------- the record ----------
 
-// 27. The finished game is saved exactly once, and the saved record is the returned one.
+// 27. The record of a finished game: the names, the opening, the engines' moves without the
+//     opening's, the result and the reason.
 #[test]
-fn the_game_is_saved_once_and_is_the_returned_record() {
+fn the_record_holds_the_whole_game() {
     let log = new_log();
     let opening = opening(START_FEN, &FOOLS_MATE[..1]);
     let (mut white, mut black) = engines_for(&FOOLS_MATE[1..], Color::Black, &log);
-    let (result, store) = try_play(&mut white, ANY_LIMITS, &mut black, ANY_LIMITS, &opening);
+    let result = try_play(&mut white, ANY_LIMITS, &mut black, ANY_LIMITS, &opening);
     let record = result.expect("the game must end with a record");
 
-    assert_eq!(store.saved.len(), 1);
-    let saved = &store.saved[0];
-    assert_eq!(saved.white(), IVORY);
-    assert_eq!(saved.black(), EBONY);
-    assert_eq!(saved.opening(), &opening);
-    assert_eq!(texts(&played(saved)), ["e7e5", "g2g4", "d8h4"]);
-    assert_eq!(saved.result(), GameResult::BlackWins);
-    assert_eq!(saved.reason(), Reason::Checkmate);
-    assert_same_record(saved, &record);
+    assert_eq!(record.white(), IVORY);
+    assert_eq!(record.black(), EBONY);
+    assert_eq!(record.opening(), &opening);
+    assert_eq!(texts(&played(&record)), ["e7e5", "g2g4", "d8h4"]);
+    assert_eq!(record.result(), GameResult::BlackWins);
+    assert_eq!(record.reason(), Reason::Checkmate);
 }
 
-// 28. A game lost by an illegal move or a missing move is saved like any other game.
+// 28. A game lost by an illegal move or a missing move gives a record like any other game.
 #[test]
-fn a_game_lost_by_a_bad_answer_is_saved_too() {
+fn a_game_lost_by_a_bad_answer_gives_a_record_too() {
     let not_legal = Move::new(square("e2"), square("e5"), QUIET);
     for (answer, reason) in [
         (Answer::Raw(not_legal), Reason::IllegalMove),
@@ -1059,7 +1004,7 @@ fn a_game_lost_by_a_bad_answer_is_saved_too() {
         let log = new_log();
         let mut white = Scripted::new(IVORY, &log, vec![answer]);
         let mut black = Scripted::plays(EBONY, &log, &[]);
-        let (result, store) = try_play(
+        let result = try_play(
             &mut white,
             ANY_LIMITS,
             &mut black,
@@ -1068,33 +1013,7 @@ fn a_game_lost_by_a_bad_answer_is_saved_too() {
         );
         let record = result.expect("the game must end with a record");
         assert_eq!(record.reason(), reason);
-        assert_eq!(store.saved.len(), 1);
-        assert_same_record(&store.saved[0], &record);
     }
-}
-
-// 29. A store that cannot save gives the store's error, after one try and a game played to its
-//     end.
-#[test]
-fn a_store_that_fails_is_an_error() {
-    let log = new_log();
-    let (mut white, mut black) = engines_for(&FOOLS_MATE, Color::White, &log);
-    let mut store = FailingStore::default();
-    let result = play_game(
-        &mut EnginePlayer::new(&mut white, ANY_LIMITS),
-        &mut EnginePlayer::new(&mut black, ANY_LIMITS),
-        &from_start(),
-        None,
-        &mut store,
-    );
-    assert!(
-        matches!(&result, Err(GameError::Store(error)) if *error == StoreError::new(DISK_FULL)),
-        "{result:?}"
-    );
-    assert_eq!(store.tries, 1);
-    let events = events_since(&log, 0);
-    assert_eq!(times_asked(&events, IVORY), 2);
-    assert_eq!(times_asked(&events, EBONY), 2);
 }
 
 // ---------- an opening that already ends the game ----------
@@ -1141,7 +1060,7 @@ fn openings_that_do_not_end_the_game() -> Vec<Opening> {
     ]
 }
 
-// 30. The test openings are what the tests need: over, or not over, after their moves.
+// 29. The test openings are what the tests need: over, or not over, after their moves.
 #[test]
 fn the_test_openings_are_over_or_not_as_they_say() {
     for (what, opening) in openings_that_end_the_game() {
@@ -1154,15 +1073,15 @@ fn the_test_openings_are_over_or_not_as_they_say() {
     }
 }
 
-// 31. `play_game` from an opening that already ends the game is an error: no engine is asked and
-//     nothing is saved.
+// 30. `play_game` from an opening that already ends the game is an error, and no engine is
+//     asked.
 #[test]
 fn an_opening_that_ends_the_game_is_an_error_and_nobody_is_asked() {
     for (what, opening) in openings_that_end_the_game() {
         let log = new_log();
         let mut white = Scripted::plays(IVORY, &log, &[]);
         let mut black = Scripted::plays(EBONY, &log, &[]);
-        let (result, store) = try_play(&mut white, ANY_LIMITS, &mut black, ANY_LIMITS, &opening);
+        let result = try_play(&mut white, ANY_LIMITS, &mut black, ANY_LIMITS, &opening);
         assert!(
             matches!(result, Err(GameError::OpeningEndsGame(1))),
             "{what}: {result:?}"
@@ -1170,11 +1089,10 @@ fn an_opening_that_ends_the_game_is_an_error_and_nobody_is_asked() {
         let events = events_since(&log, 0);
         assert_eq!(times_asked(&events, IVORY), 0, "{what}");
         assert_eq!(times_asked(&events, EBONY), 0, "{what}");
-        assert!(store.saved.is_empty(), "{what}: nothing must be saved");
     }
 }
 
-// 32. A list of openings after which the game goes on is fine, also when an opening is one move
+// 31. A list of openings after which the game goes on is fine, also when an opening is one move
 //     away from the end.
 #[test]
 fn a_list_of_good_openings_passes_the_check() {
@@ -1185,13 +1103,13 @@ fn a_list_of_good_openings_passes_the_check() {
     }
 }
 
-// 33. An empty list is fine.
+// 32. An empty list is fine.
 #[test]
 fn an_empty_list_passes_the_check() {
     assert!(matches!(check_openings(&[]), Ok(())));
 }
 
-// 34. Every way an opening can end the game is found, alone in a list: it is opening 1.
+// 33. Every way an opening can end the game is found, alone in a list: it is opening 1.
 #[test]
 fn every_kind_of_ended_opening_fails_the_check() {
     for (what, bad) in openings_that_end_the_game() {
@@ -1203,7 +1121,7 @@ fn every_kind_of_ended_opening_fails_the_check() {
     }
 }
 
-// 35. A bad opening in the middle of a list is reported with its place, counted from 1; first
+// 34. A bad opening in the middle of a list is reported with its place, counted from 1; first
 //     and last in the list too.
 #[test]
 fn a_bad_opening_is_reported_with_its_place_counted_from_one() {
@@ -1221,7 +1139,7 @@ fn a_bad_opening_is_reported_with_its_place_counted_from_one() {
     }
 }
 
-// 36. With two bad openings in a list, the first one is reported.
+// 35. With two bad openings in a list, the first one is reported.
 #[test]
 fn the_first_of_two_bad_openings_is_reported() {
     let mut list = openings_that_do_not_end_the_game();
@@ -1234,7 +1152,7 @@ fn the_first_of_two_bad_openings_is_reported() {
     );
 }
 
-// 37. The list that is checked passes `play_game` too: a game can be played from every opening
+// 36. The list that is checked passes `play_game` too: a game can be played from every opening
 //     that passes the check (here each ends at once, White or Black giving no move).
 #[test]
 fn a_game_can_be_played_from_every_opening_that_passes_the_check() {
@@ -1257,7 +1175,7 @@ fn a_game_can_be_played_from_every_opening_that_passes_the_check() {
 
 // ---------- real engines ----------
 
-// 38. The random engine against itself, game `n` with the seeds `n` and `n + 1000`: every game
+// 37. The random engine against itself, game `n` with the seeds `n` and `n + 1000`: every game
 //     ends by the rules (never by a bad answer), with a result that fits its reason, and the
 //     games do not all end the same way.
 #[test]
@@ -1290,7 +1208,7 @@ fn random_games_end_by_the_rules() {
     );
 }
 
-// 39. Random games from an opening with moves, and from a FEN with Black to move, end by the
+// 38. Random games from an opening with moves, and from a FEN with Black to move, end by the
 //     rules too.
 #[test]
 fn random_games_from_an_opening_end_by_the_rules() {
@@ -1309,7 +1227,7 @@ fn random_games_from_an_opening_end_by_the_rules() {
     }
 }
 
-// 40. Engine A at depth 2 against the random engine, with both colors: Engine A never loses, and
+// 39. Engine A at depth 2 against the random engine, with both colors: Engine A never loses, and
 //     every game ends by the rules.
 #[test]
 fn engine_a_never_loses_to_the_random_engine() {

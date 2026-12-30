@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use engine_api::SearchLimits;
 use serde::Deserialize;
 
 use super::error::{ConfigError, filled};
+use super::limits::checked_limits;
 
 /// How one engine is run: the UCI program to start, the arguments it is started with, and the
 /// options it is given after it starts.
@@ -20,6 +22,8 @@ pub struct EngineConfig {
     args: Vec<String>,
     /// The UCI options set after the program starts, in alphabetical order of their names.
     options: Vec<(String, OptionSetting)>,
+    /// The limits per move; one that is not in the file is `None`.
+    limits: SearchLimits,
 }
 
 impl EngineConfig {
@@ -37,6 +41,12 @@ impl EngineConfig {
     /// of the names.
     pub fn options(&self) -> &[(String, OptionSetting)] {
         &self.options
+    }
+
+    /// The limits per move this engine sets (`depth`, `nodes`, `move_seconds` in the file). A limit
+    /// that is not in the file is `None`.
+    pub fn limits(&self) -> SearchLimits {
+        self.limits
     }
 }
 
@@ -60,10 +70,14 @@ pub(super) struct RawEngine {
     program: String,
     args: Option<Vec<String>>,
     options: Option<BTreeMap<String, OptionSetting>>,
+    depth: Option<i64>,
+    nodes: Option<i64>,
+    move_seconds: Option<f64>,
 }
 
 impl RawEngine {
-    /// The engine, once its rule holds: the program is named. `at` is the engine's name in the
+    /// The engine, once its rules hold: the program is named, and
+    /// every limit is above zero. `at` is the engine's name in the
     /// file (`engines.ab`).
     pub(super) fn checked(self, at: &str) -> Result<EngineConfig, ConfigError> {
         Ok(EngineConfig {
@@ -71,6 +85,7 @@ impl RawEngine {
             args: self.args.unwrap_or_default(),
             // a BTreeMap gives its entries in alphabetical order of the names
             options: self.options.unwrap_or_default().into_iter().collect(),
+            limits: checked_limits(self.depth, self.nodes, self.move_seconds, at)?,
         })
     }
 }

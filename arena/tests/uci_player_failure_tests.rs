@@ -20,15 +20,13 @@
 //!   answer; `ready_time` is not a time for a move;
 //! - a player that failed in a game (its output ended, or it did not answer in time) is gone:
 //!   every later question gets no move at once, `new_game()` is `Err`, dropping it returns at
-//!   once, and a second `play_game` with it is `GameError::NotReady` with its name and is not
-//!   saved;
+//!   once, and a second `play_game` with it is `GameError::NotReady` with its name;
 //! - a `bestmove` whose text is a move that is not legal in the position is given as a move with
 //!   that text, which is not among the legal ones; through `play_game` that player loses by
 //!   `Reason::IllegalMove`;
 //! - text that is not a move at all, `(none)`, `0000` and a `bestmove` with nothing after it are
 //!   no move; through `play_game` that player loses by `Reason::NoMove`;
-//! - a legal move is still given as the legal move of the position;
-//! - every game that was lost this way is saved like any game.
+//! - a legal move is still given as the legal move of the position.
 //!
 //! **The scripted program.** `Program` stands in for the outside program. A test tells it what to
 //! do when it gets a command (`uci`, `isready`, `ucinewgame`, `go`): say lines, each a set time
@@ -56,7 +54,7 @@ use std::time::{Duration, Instant};
 use arena::engines::RegistryError;
 use arena::game::{Clock, GameError, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use arena::uci_player::{READY_TIME, UciPlayer};
 use board::color::Color;
 use board::movegen::legal_moves;
@@ -628,23 +626,6 @@ fn time_control(white: Duration, black: Duration) -> TimeControl {
 
 // ---------- a game through the game loop ----------
 
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
-
 /// The moves of `record` as UCI text, in the order they were played.
 fn played(record: &GameRecord) -> Vec<String> {
     let moves: Vec<Move> = record.moves().iter().map(|played| played.mv()).collect();
@@ -652,8 +633,8 @@ fn played(record: &GameRecord) -> Vec<String> {
 }
 
 /// Plays one game from the start position between two players called `ivory` (White) and `ebony`
-/// (Black) that talk to these programs, and checks how it went: the result, the reason, the
-/// moves that were played, and that exactly this game was saved. Gives how long the game took.
+/// (Black) that talk to these programs, and checks how it went: the result, the reason and
+/// the moves that were played. Gives how long the game took.
 fn assert_game(
     white_program: &Program,
     black_program: &Program,
@@ -665,9 +646,7 @@ fn assert_game(
     let mut white = connect_as("ivory", white_program, PATIENT);
     let mut black = connect_as("ebony", black_program, PATIENT);
     let opening = Opening::new(position(START_FEN), Vec::new());
-    let mut store = MemoryStore::default();
-    let (game, took) =
-        timed(|| play_game(&mut white, &mut black, &opening, time_control, &mut store));
+    let (game, took) = timed(|| play_game(&mut white, &mut black, &opening, time_control));
     let record = game.unwrap_or_else(|error| panic!("the game must be played, but: {error}"));
 
     assert_eq!(record.white(), "ivory");
@@ -676,13 +655,6 @@ fn assert_game(
     assert_eq!(record.reason(), reason);
     assert_eq!(played(&record), moves);
 
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
-    let saved = &store.saved[0];
-    assert_eq!(saved.white(), "ivory");
-    assert_eq!(saved.black(), "ebony");
-    assert_eq!(saved.result(), result);
-    assert_eq!(saved.reason(), reason);
-    assert_eq!(played(saved), moves);
     took
 }
 
@@ -910,8 +882,7 @@ fn output_that_ends_before_bestmove_is_noticed_before_the_clock_runs_out() {
 }
 
 // 13. Through the game loop, without clocks: the player whose program dies while it thinks loses
-//     by `NoMove`, as White on the first move and as Black after White's move, and the game is
-//     saved.
+//     by `NoMove`, as White on the first move and as Black after White's move.
 #[test]
 fn a_program_that_dies_while_thinking_loses_by_no_move() {
     within_the_limit(|| {
@@ -1026,7 +997,7 @@ fn other_lines_do_not_prolong_the_wait_for_a_move() {
 
 // 17. Through the game loop with clocks that may not go below zero: the player whose program does
 //     not answer loses by `Timeout` when its clock has run out, as White on the first move and as
-//     Black after White's move, and the game is saved.
+//     Black after White's move.
 #[test]
 fn a_program_that_does_not_answer_loses_on_time() {
     within_the_limit(|| {
@@ -1230,8 +1201,7 @@ fn an_answer_that_came_too_late_is_never_used() {
 }
 
 // 25. Through the game loop: a player whose program died in one game gives no second game. The
-//     second `play_game` is `NotReady` with that player's name, as White and as Black, and only
-//     the first game is saved.
+//     second `play_game` is `NotReady` with that player's name, as White and as Black.
 #[test]
 fn a_player_whose_program_died_gives_no_second_game() {
     within_the_limit(|| {
@@ -1240,27 +1210,23 @@ fn a_player_whose_program_died_gives_no_second_game() {
         let mut gone = connect_as("ivory", &dying, PATIENT);
         let mut other = connect_as("ebony", &healthy, PATIENT);
         let opening = Opening::new(position(START_FEN), Vec::new());
-        let mut store = MemoryStore::default();
 
-        let first = play_game(&mut gone, &mut other, &opening, None, &mut store)
+        let first = play_game(&mut gone, &mut other, &opening, None)
             .unwrap_or_else(|error| panic!("the first game must be played, but: {error}"));
         assert_eq!(first.result(), GameResult::BlackWins);
         assert_eq!(first.reason(), Reason::NoMove);
-        assert_eq!(store.saved.len(), 1);
 
-        let second = play_game(&mut gone, &mut other, &opening, None, &mut store);
+        let second = play_game(&mut gone, &mut other, &opening, None);
         assert_not_ready(second, "ivory");
-        assert_eq!(store.saved.len(), 1, "the second game must not be saved");
 
         // the same with the colors swapped
-        let third = play_game(&mut other, &mut gone, &opening, None, &mut store);
+        let third = play_game(&mut other, &mut gone, &opening, None);
         assert_not_ready(third, "ivory");
-        assert_eq!(store.saved.len(), 1, "the third game must not be saved");
     });
 }
 
 // 26. The same for a player whose program did not answer in time: it lost the first game on
-//     time, and the second `play_game` is `NotReady` with its name and is not saved.
+//     time, and the second `play_game` is `NotReady` with its name.
 #[test]
 fn a_player_that_lost_on_time_gives_no_second_game() {
     within_the_limit(|| {
@@ -1270,17 +1236,14 @@ fn a_player_that_lost_on_time_gives_no_second_game() {
         let mut gone = connect_as("ebony", &silent, PATIENT);
         let opening = Opening::new(position(START_FEN), Vec::new());
         let clocks = Some(time_control(FAR, ms(250)));
-        let mut store = MemoryStore::default();
 
-        let first = play_game(&mut other, &mut gone, &opening, clocks, &mut store)
+        let first = play_game(&mut other, &mut gone, &opening, clocks)
             .unwrap_or_else(|error| panic!("the first game must be played, but: {error}"));
         assert_eq!(first.result(), GameResult::WhiteWins);
         assert_eq!(first.reason(), Reason::Timeout);
-        assert_eq!(store.saved.len(), 1);
 
-        let second = play_game(&mut other, &mut gone, &opening, clocks, &mut store);
+        let second = play_game(&mut other, &mut gone, &opening, clocks);
         assert_not_ready(second, "ebony");
-        assert_eq!(store.saved.len(), 1, "the second game must not be saved");
     });
 }
 
@@ -1388,8 +1351,7 @@ fn a_promotion_letter_on_a_move_that_is_no_promotion_is_still_a_move() {
 }
 
 // 29. Through the game loop: the player whose program sends a move that is not legal loses by
-//     `IllegalMove`, as White on the first move and as Black after White's move, and the game is
-//     saved.
+//     `IllegalMove`, as White on the first move and as Black after White's move.
 #[test]
 fn a_program_that_sends_an_illegal_move_loses_by_illegal_move() {
     within_the_limit(|| {
@@ -1451,7 +1413,7 @@ fn text_that_is_not_a_move_is_no_move() {
 }
 
 // 31. Through the game loop: the player whose program answers with text that is not a move loses
-//     by `NoMove`, as White and as Black, and the game is saved.
+//     by `NoMove`, as White and as Black.
 #[test]
 fn a_program_that_sends_no_move_at_all_loses_by_no_move() {
     within_the_limit(|| {

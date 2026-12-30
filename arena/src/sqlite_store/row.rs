@@ -5,6 +5,7 @@
 //! | Column | Content |
 //! |---|---|
 //! | `id` | 1, 2, 3 ... in the order of saving |
+//! | `match_id` | the `id` of its match in the `matches` table |
 //! | `white`, `black` | the names |
 //! | `time_control` | `120+1 120+1 0`: White's time and increment, Black's, the margin, in seconds; empty (NULL) in a game without clocks |
 //! | `start` | the opening's start position, as FEN |
@@ -43,7 +44,31 @@ const REASONS: [(Reason, &str); 8] = [
     (Reason::Timeout, "timeout"),
 ];
 
-/// One game as it stands in the table: every column but `id`, as text.
+/// The SQL that creates the table.
+pub(super) const CREATE_TABLE: &str = "CREATE TABLE games (
+    id           INTEGER PRIMARY KEY,
+    match_id     INTEGER NOT NULL REFERENCES matches (id),
+    white        TEXT NOT NULL,
+    black        TEXT NOT NULL,
+    time_control TEXT,
+    start        TEXT NOT NULL,
+    opening      TEXT NOT NULL,
+    moves        TEXT NOT NULL,
+    result       TEXT NOT NULL,
+    reason       TEXT NOT NULL
+);";
+
+/// Which rows of the table to read.
+pub(super) enum Which {
+    /// The one with this `id`.
+    Game(i64),
+    /// Those of the match with this `id`.
+    Match(i64),
+    /// Every row.
+    All,
+}
+
+/// One game as it stands in the table: every column but the two ids, as text.
 pub(super) struct GameRow {
     white: String,
     black: String,
@@ -56,23 +81,6 @@ pub(super) struct GameRow {
 }
 
 impl GameRow {
-    /// Creates the `games` table in `db`.
-    pub(super) fn create_table(db: &Connection) -> rusqlite::Result<()> {
-        db.execute_batch(
-            "CREATE TABLE games (
-                id           INTEGER PRIMARY KEY,
-                white        TEXT NOT NULL,
-                black        TEXT NOT NULL,
-                time_control TEXT,
-                start        TEXT NOT NULL,
-                opening      TEXT NOT NULL,
-                moves        TEXT NOT NULL,
-                result       TEXT NOT NULL,
-                reason       TEXT NOT NULL
-            )",
-        )
-    }
-
     /// The row that holds `game`.
     pub(super) fn of(game: &GameRecord) -> GameRow {
         let opening: Vec<String> = game.opening().moves().iter().map(Move::to_string).collect();
@@ -89,12 +97,13 @@ impl GameRow {
         }
     }
 
-    /// Adds the row to the table in `db`, after the rows that are there.
-    pub(super) fn insert(&self, db: &Connection) -> rusqlite::Result<()> {
+    /// Adds the row to the table in `db` as a game of the match `match_id`, and gives its `id`.
+    pub(super) fn insert(&self, db: &Connection, match_id: i64) -> rusqlite::Result<i64> {
         db.execute(
-            "INSERT INTO games (white, black, time_control, start, opening, moves, result, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO games (match_id, white, black, time_control, start, opening, moves, result, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
+                match_id,
                 self.white,
                 self.black,
                 self.time_control,
@@ -105,16 +114,22 @@ impl GameRow {
                 self.reason
             ],
         )?;
-        Ok(())
+        Ok(db.last_insert_rowid())
     }
 
-    /// Every row of the table in `db` with its `id`, in the order the rows were added.
-    pub(super) fn all(db: &Connection) -> rusqlite::Result<Vec<(i64, GameRow)>> {
-        let mut query = db.prepare(
+    /// The rows of the table in `db` that `which` asks for, each with its `id`, in the order the rows were added.
+    pub(super) fn read(db: &Connection, which: Which) -> rusqlite::Result<Vec<(i64, GameRow)>> {
+        let (condition, id) = match which {
+            Which::Game(id) => ("id = ?1", id),
+            Which::Match(id) => ("match_id = ?1", id),
+            // true for every row
+            Which::All => ("?1 = 0", 0),
+        };
+        let mut query = db.prepare(&format!(
             "SELECT id, white, black, time_control, start, opening, moves, result, reason
-             FROM games ORDER BY id",
-        )?;
-        let rows = query.query_map([], |row| {
+             FROM games WHERE {condition} ORDER BY id"
+        ))?;
+        let rows = query.query_map([id], |row| {
             let game = GameRow {
                 white: row.get(1)?,
                 black: row.get(2)?,

@@ -148,17 +148,138 @@ impl GameRecord {
     }
 }
 
-/// Keeps played games. One implementation per place to keep them (files now, a database later):
-/// whoever saves a game does not know where it goes.
-pub trait Store {
-    /// Adds `game` to the kept games. Games are only ever added: nothing is changed or removed.
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError>;
+/// The number of a kept match: 1, 2, 3 ... in the order the matches were started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MatchId(i64);
 
-    /// All kept games, in the order they were saved.
+impl MatchId {
+    /// The id with this number.
+    pub fn new(number: i64) -> MatchId {
+        MatchId(number)
+    }
+
+    /// The number.
+    pub fn number(&self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for MatchId {
+    /// Writes the number alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// The number of a kept game: 1, 2, 3 ... in the order of saving, over all matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GameId(i64);
+
+impl GameId {
+    /// The id with this number.
+    pub fn new(number: i64) -> GameId {
+        GameId(number)
+    }
+
+    /// The number.
+    pub fn number(&self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for GameId {
+    /// Writes the number alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// What is kept about a match besides its games.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchInfo {
+    /// The name of the match type (`heu`).
+    match_type: String,
+    /// The name of the first engine. Two games in a row share an opening, and it is White in the
+    /// first of them.
+    engine_a: String,
+    /// The name of the second engine. An engine can play itself.
+    engine_b: String,
+    /// How many games were planned. A match that was stopped has fewer.
+    games: usize,
+    /// The seed its openings were drawn with, or `None` when none were drawn.
+    seed: Option<u64>,
+}
+
+impl MatchInfo {
+    /// A match of the type `match_type` between `engine_a` and `engine_b`, planned with `games`
+    /// games, its openings drawn with `seed` (`None` when none are drawn).
+    pub fn new(
+        match_type: &str,
+        engine_a: &str,
+        engine_b: &str,
+        games: usize,
+        seed: Option<u64>,
+    ) -> MatchInfo {
+        MatchInfo {
+            match_type: match_type.to_string(),
+            engine_a: engine_a.to_string(),
+            engine_b: engine_b.to_string(),
+            games,
+            seed,
+        }
+    }
+
+    /// The name of the match type.
+    pub fn match_type(&self) -> &str {
+        &self.match_type
+    }
+
+    /// The name of the first engine.
+    pub fn engine_a(&self) -> &str {
+        &self.engine_a
+    }
+
+    /// The name of the second engine.
+    pub fn engine_b(&self) -> &str {
+        &self.engine_b
+    }
+
+    /// How many games were planned.
+    pub fn games(&self) -> usize {
+        self.games
+    }
+
+    /// The seed its openings were drawn with, or `None` when none were drawn.
+    pub fn seed(&self) -> Option<u64> {
+        self.seed
+    }
+}
+
+/// Keeps matches and their games. One implementation per place to keep them: whoever saves a
+/// game does not know where it goes.
+pub trait Store {
+    /// Adds a match, still without games, and gives its id.
+    fn new_match(&mut self, info: &MatchInfo) -> Result<MatchId, StoreError>;
+
+    /// Adds `game` to the match `id` and gives the game's own id. An error when there is no such
+    /// match. Games are only ever added: nothing is changed or removed.
+    fn save_game(&mut self, id: MatchId, game: &GameRecord) -> Result<GameId, StoreError>;
+
+    /// What is kept about the match `id`. An error when there is no such match.
+    fn match_info(&self, id: MatchId) -> Result<MatchInfo, StoreError>;
+
+    /// The games of the match `id`, in the order they were saved. An error when there is no such
+    /// match.
+    fn match_games(&self, id: MatchId) -> Result<Vec<GameRecord>, StoreError>;
+
+    /// The game `id`. An error when there is no such game.
+    fn game(&self, id: GameId) -> Result<GameRecord, StoreError>;
+
+    /// All kept games of all matches, in the order they were saved.
     fn games(&self) -> Result<Vec<GameRecord>, StoreError>;
 }
 
-/// Why a game could not be saved or read back.
+/// Why a match or a game could not be saved or read back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreError {
     /// What went wrong.

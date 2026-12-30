@@ -1,8 +1,8 @@
 //! # The record keeps the time of every move (arena, Jira B1: the times in the game's record)
 //!
 //! **What is tested.** `GameRecord::time_control()` and the times in `GameRecord::moves()` of the
-//! record `play_game(white, black, opening, time_control, store)` gives and saves. Every played
-//! move has `used`, the time it took, and `left`, what its mover's clock showed after it.
+//! record `play_game(white, black, opening, time_control)` gives. Every played move has
+//! `used`, the time it took, and `left`, what its mover's clock showed after it.
 //! - the time control of the record is the one the game was played with, and `None` for a game
 //!   without clocks;
 //! - one time per move of `moves()`, in the same order, in timed games and in games without
@@ -14,22 +14,20 @@
 //! - the time in the record is the value that came off the clock: the clocks every player was
 //!   told can be rebuilt from the record, exactly;
 //! - a move that was over its clock but inside the margin is in the record with all its time;
-//! - the saved record has the same time control and times as the returned one;
 //! - `left` is `Some` for every move of a timed game and `None` for every move of a game without
 //!   clocks;
 //! - `left` is the mover's clock after the move, its increment added: exactly what the next asks
 //!   were told for that side, and exactly the starting time less the times used plus the
 //!   increments, the last move of the game included;
 //! - a move over its clock but inside the margin leaves exactly the increment, and `left` can be
-//!   above the starting time;
-//! - the saved record has the same played moves (`==`) as the returned one.
+//!   above the starting time.
 //!
 //! **How a game is checked.** The scripted players of this file wait a given time before each
 //! answer and keep the clock they were told on every ask. `play` runs a game with them and checks
 //! what holds for every game: the time control of the record, one time per move, the times add up
-//! to no more than the game took, what is left after every move can be rebuilt from the time
-//! control and the times, and the saved record has the same times. A player whose script
-//! ran out answers with no move, so most games here end by `Reason::NoMove`.
+//! to no more than the game took, and what is left after every move can be rebuilt from the time
+//! control and the times. A player whose script ran out answers with no move, so most games here
+//! end by `Reason::NoMove`.
 //!
 //! **Real time.** These tests sleep. A "slow" move waits at least 100 ms more than a "fast" one,
 //! a time is never less than the wait (a sleep is never shorter than asked), and a fast move may
@@ -43,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use arena::game::{Clock, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use board::color::Color;
 use board::movegen::legal_moves;
 use board::moves::{Move, QUIET};
@@ -280,24 +278,7 @@ impl Player for Scripted {
     }
 }
 
-// ---------- the store, and playing a game ----------
-
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
+// ---------- playing a game ----------
 
 /// Plays one game between two scripted players and checks what holds for the times of every
 /// game:
@@ -305,18 +286,16 @@ impl Store for MemoryStore {
 /// - one time per move of the record;
 /// - the times add up to no more than the whole game took;
 /// - what is left after every move is what the time control and the times give
-///   (`assert_left_rebuilt`), and `None` in a game without clocks;
-/// - the game was saved once, with the same moves, time control and times as the returned record.
+///   (`assert_left_rebuilt`), and `None` in a game without clocks.
 fn play(
     white: &mut Scripted,
     black: &mut Scripted,
     opening: &Opening,
     time_control: Option<TimeControl>,
 ) -> GameRecord {
-    let mut store = MemoryStore::default();
     let started = Instant::now();
-    let record = play_game(white, black, opening, time_control, &mut store)
-        .expect("the game must end with a record");
+    let record =
+        play_game(white, black, opening, time_control).expect("the game must end with a record");
     let took = started.elapsed();
 
     assert_eq!(
@@ -339,11 +318,6 @@ fn play(
     );
     assert_left_rebuilt(&record, white_moves_first(opening));
 
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
-    let saved = &store.saved[0];
-    assert_eq!(saved.moves(), record.moves());
-    assert_eq!(saved.time_control(), record.time_control());
-    assert_eq!(used_times(saved), used_times(&record));
     record
 }
 
@@ -850,36 +824,22 @@ fn the_clocks_of_a_game_lost_on_time_can_be_rebuilt_up_to_the_late_ask() {
     assert_clocks_rebuilt(&record, &asks, true);
 }
 
-// ---------- the saved record ----------
+// ---------- the time control and the times together ----------
 
-// 20. The record handed to the store has the same time control and the same times as the
-//     returned one, and the times are the measured ones.
+// 20. The record has the time control of the game, its margin included, and the measured time of
+//     every move.
 #[test]
-fn the_saved_record_has_the_same_time_control_and_times_as_the_returned_one() {
+fn the_record_has_the_time_control_and_the_measured_times() {
     let time_control = TimeControl::new(uneven().white(), uneven().black(), ms(25));
     let mut white = Scripted::new(IVORY, vec![slow(SLOW, "f2f3"), at_once("g2g4")]);
     let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(ms(60), "d8h4")]);
-    let mut store = MemoryStore::default();
-    let record = play_game(
-        &mut white,
-        &mut black,
-        &from_start(),
-        Some(time_control),
-        &mut store,
-    )
-    .expect("the game must end with a record");
+    let record = play_game(&mut white, &mut black, &from_start(), Some(time_control))
+        .expect("the game must end with a record");
 
-    assert_eq!(store.saved.len(), 1);
-    let saved = &store.saved[0];
-    assert_eq!(saved.time_control(), Some(time_control));
-    assert_eq!(saved.time_control(), record.time_control());
-    assert_eq!(used_times(saved).len(), 4, "{:?}", used_times(saved));
-    assert_eq!(used_times(saved), used_times(&record));
-    assert!(used_times(saved)[0] >= SLOW, "{:?}", used_times(saved));
-    // and the store gives the same back
-    let kept = store.games().expect("the store gives its games");
-    assert_eq!(kept[0].time_control(), record.time_control());
-    assert_eq!(used_times(&kept[0]), used_times(&record));
+    assert_eq!(record.time_control(), Some(time_control));
+    let times = used_times(&record);
+    assert_eq!(times.len(), 4, "{times:?}");
+    assert!(times[0] >= SLOW, "{times:?}");
 }
 
 // ---------- what is left on the clock after every move ----------
@@ -1180,38 +1140,5 @@ fn an_illegal_move_and_no_move_leave_nothing_in_the_record() {
                 "{reason:?}"
             );
         }
-    }
-}
-
-// 32. The record handed to the store has the same played moves as the returned one: the move,
-//     its time and what was left, for every move. The store gives the same back.
-#[test]
-fn the_saved_record_has_the_same_played_moves_as_the_returned_one() {
-    for time_control in [Some(uneven()), None] {
-        let mut white = Scripted::new(IVORY, vec![slow(ms(40), "f2f3"), at_once("g2g4")]);
-        let mut black = Scripted::new(EBONY, vec![at_once("e7e5"), slow(ms(60), "d8h4")]);
-        let mut store = MemoryStore::default();
-        let record = play_game(
-            &mut white,
-            &mut black,
-            &from_start(),
-            time_control,
-            &mut store,
-        )
-        .expect("the game must end with a record");
-        assert_eq!(record.moves().len(), 4);
-
-        assert_eq!(store.saved.len(), 1);
-        let saved = &store.saved[0];
-        assert_eq!(saved.moves(), record.moves());
-        for (place, (kept, given)) in saved.moves().iter().zip(record.moves()).enumerate() {
-            assert!(kept == given, "move {place}: {kept:?} and {given:?}");
-            assert_eq!(kept.mv(), given.mv(), "move {place}");
-            assert_eq!(kept.used(), given.used(), "move {place}");
-            assert_eq!(kept.left(), given.left(), "move {place}");
-        }
-        assert_eq!(lefts(saved), lefts(&record));
-        let kept = store.games().expect("the store gives its games");
-        assert_eq!(kept[0].moves(), record.moves());
     }
 }

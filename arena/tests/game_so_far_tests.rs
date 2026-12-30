@@ -1,6 +1,6 @@
 //! # The players are told the game so far (arena, Jira B3: what the game loop hands a player)
 //!
-//! **What is tested.** What `play_game(white, black, opening, time_control, store)` gives a
+//! **What is tested.** What `play_game(white, black, opening, time_control)` gives a
 //! player each time it asks for a move: `next_move(pos, start, moves, clock)`.
 //! - `start` is the opening's start position, on every ask;
 //! - `moves` is the opening's moves followed by every move played in the game so far, in order
@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use arena::game::{Clock, EnginePlayer, Player, SideTime, TimeControl, play_game};
 use arena::openings::Opening;
-use arena::store::{GameRecord, GameResult, Reason, Store, StoreError};
+use arena::store::{GameRecord, GameResult, Reason};
 use board::color::Color;
 use board::movegen::legal_moves;
 use board::moves::{CAPTURE, EN_PASSANT, KING_CASTLE, Move, QUEEN_CASTLE};
@@ -212,24 +212,7 @@ fn players_for(line: &[&'static str], first: Color, log: &Log) -> (Scripted, Scr
     )
 }
 
-// ---------- the store, and playing and checking a game ----------
-
-/// A store that keeps the saved games in memory.
-#[derive(Default)]
-struct MemoryStore {
-    saved: Vec<GameRecord>,
-}
-
-impl Store for MemoryStore {
-    fn save_game(&mut self, game: &GameRecord) -> Result<(), StoreError> {
-        self.saved.push(game.clone());
-        Ok(())
-    }
-
-    fn games(&self) -> Result<Vec<GameRecord>, StoreError> {
-        Ok(self.saved.clone())
-    }
-}
+// ---------- playing and checking a game ----------
 
 /// Plays one game between two scripted players that write to `log`, checks every ask of this
 /// game (`assert_told_the_game_so_far`), and gives the record and the asks of this game.
@@ -242,10 +225,8 @@ fn play(
 ) -> (GameRecord, Vec<Told>) {
     // a log can hold several games: only the asks of this one are checked
     let before = log.lock().expect("the log is not poisoned").len();
-    let mut store = MemoryStore::default();
-    let record = play_game(white, black, opening, time_control, &mut store)
-        .expect("the game must end with a record");
-    assert_eq!(store.saved.len(), 1, "the game must be saved exactly once");
+    let record =
+        play_game(white, black, opening, time_control).expect("the game must end with a record");
     let told = asks_since(log, before);
     assert_told_the_game_so_far(&told, opening, &record);
     (record, told)

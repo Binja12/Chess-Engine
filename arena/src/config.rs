@@ -11,10 +11,12 @@
 //! - this file: the whole config ([`ArenaConfig`]) and its two fixed tables;
 //! - `engine`: one engine ([`EngineConfig`]);
 //! - `match_type`: one match type ([`MatchTypeConfig`]);
+//! - `limits`: the limits per move, which both can set;
 //! - `error`: the error ([`ConfigError`]) and the helpers that make one.
 
 mod engine;
 mod error;
+mod limits;
 mod match_type;
 
 pub use engine::{EngineConfig, OptionSetting};

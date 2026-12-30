@@ -18,6 +18,9 @@ training/runs/
 openings/*.pgn
 openings/*.zip
 
+# Played matches and games
+/results/
+
 # Downloaded Stockfish (README says where it comes from)
 /engines/stockfish/
 
